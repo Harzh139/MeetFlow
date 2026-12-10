@@ -7,6 +7,8 @@ export const WISPR_FLOW_MCP_ENDPOINT = (
   process.env.WISPR_FLOW_MCP_URL?.trim() || "https://api.wisprflow.ai/connect/mcp"
 ).replace(/\/+$/, "");
 
+export const WISPR_OAUTH_STATE_COOKIE = "meetflow_wispr_oauth";
+
 /**
  * Strictly read-only guard: MeetFlow must NEVER invoke any mutating tool on Wispr Flow.
  */
@@ -179,9 +181,11 @@ export function generatePkcePair(): {
 }
 
 export function getAppBaseUrl(requestOrigin?: string): string {
+  if (requestOrigin && /^https?:\/\//i.test(requestOrigin)) {
+    return requestOrigin.replace(/\/+$/, "");
+  }
   return (
     process.env.NEXT_PUBLIC_APP_URL?.trim().replace(/\/+$/, "") ||
-    requestOrigin?.replace(/\/+$/, "") ||
     "http://localhost:3000"
   );
 }

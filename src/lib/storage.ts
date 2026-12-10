@@ -1,4 +1,5 @@
 import { promises as fs } from "fs";
+import os from "os";
 import path from "path";
 import crypto from "crypto";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
@@ -38,7 +39,14 @@ interface LocalDatabase {
   wisprPendingStates: WisprOAuthPendingState[];
 }
 
-const DATA_DIR = path.join(process.cwd(), ".data");
+const IS_SERVERLESS = Boolean(
+  process.env.VERCEL ||
+    process.env.AWS_LAMBDA_FUNCTION_NAME ||
+    process.cwd().startsWith("/var/task")
+);
+const DATA_DIR = IS_SERVERLESS
+  ? path.join(os.tmpdir(), "meetflow-data")
+  : path.join(process.cwd(), ".data");
 const DB_FILE = path.join(DATA_DIR, "meetflow-db.json");
 
 export function createDefaultSettings(): UserSettings {
