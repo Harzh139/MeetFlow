@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import {
+  getConfiguredFallbackModel,
   getConfiguredGeminiModel,
   isGeminiConfigured,
   isMockModeForced,
@@ -14,6 +15,7 @@ export async function GET() {
   const hasGeminiApiKey = isGeminiConfigured();
   const status: SystemStatus = {
     configuredModel: getConfiguredGeminiModel(),
+    fallbackModel: getConfiguredFallbackModel(),
     hasGeminiApiKey,
     mockModeEnabled: isMockModeForced() || !hasGeminiApiKey,
     storageBackend: getStorageBackend(),

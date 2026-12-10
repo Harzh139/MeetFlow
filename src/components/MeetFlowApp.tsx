@@ -40,6 +40,7 @@ export function MeetFlowApp() {
   );
   const [systemStatus, setSystemStatus] = useState<SystemStatus>({
     configuredModel: "gemini-4-hydrogen",
+    fallbackModel: "gemini-3.8-flash",
     hasGeminiApiKey: false,
     mockModeEnabled: true,
     storageBackend: "local-json",
@@ -305,12 +306,20 @@ export function MeetFlowApp() {
             <div className="flex items-center justify-between">
               <span className="inline-flex items-center gap-1.5 text-slate-500">
                 <Cpu className="h-3.5 w-3.5 text-indigo-500" />
-                Model
+                Primary
               </span>
               <span className="font-mono font-semibold text-slate-800">
                 {systemStatus.configuredModel}
               </span>
             </div>
+            {systemStatus.fallbackModel && (
+              <div className="flex items-center justify-between">
+                <span className="text-slate-500">Fallback</span>
+                <span className="font-mono font-medium text-slate-600">
+                  {systemStatus.fallbackModel}
+                </span>
+              </div>
+            )}
             <div className="flex items-center justify-between">
               <span className="text-slate-500">AI Mode</span>
               <span

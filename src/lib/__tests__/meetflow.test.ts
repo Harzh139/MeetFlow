@@ -2,9 +2,16 @@ import { describe, expect, it, afterEach } from "vitest";
 import { MeetingAnalysisSchema } from "@/lib/schema";
 import { runMockMeetingAnalysis } from "@/lib/mock-analyzer";
 import {
+  DEFAULT_GEMINI_FALLBACK_MODEL,
   DEFAULT_GEMINI_MODEL,
+  GeminiAnalysisError,
   analyzeMeetingTranscript,
+  analyzeWithFallback,
+  classifyGeminiError,
+  computeBackoffDelay,
+  getConfiguredFallbackModel,
   getConfiguredGeminiModel,
+  type GenerateRequest,
 } from "@/lib/gemini";
 import { applyDailyRollover, isTaskOverdue } from "@/lib/rollover";
 import { computeTaskFingerprint, findDuplicateTask } from "@/lib/dedup";
@@ -44,25 +51,34 @@ function makeTask(overrides: Partial<TaskRecord> = {}): TaskRecord {
 
 describe("MeetFlow AI Configuration & Schema Validation", () => {
   const originalModel = process.env.GEMINI_MODEL;
+  const originalFallback = process.env.GEMINI_FALLBACK_MODEL;
   const originalKey = process.env.GEMINI_API_KEY;
 
   afterEach(() => {
     if (originalModel === undefined) delete process.env.GEMINI_MODEL;
     else process.env.GEMINI_MODEL = originalModel;
 
+    if (originalFallback === undefined) delete process.env.GEMINI_FALLBACK_MODEL;
+    else process.env.GEMINI_FALLBACK_MODEL = originalFallback;
+
     if (originalKey === undefined) delete process.env.GEMINI_API_KEY;
     else process.env.GEMINI_API_KEY = originalKey;
   });
 
-  it("defaults GEMINI_MODEL to gemini-4-hydrogen", () => {
+  it("defaults GEMINI_MODEL to gemini-4-hydrogen and GEMINI_FALLBACK_MODEL to gemini-3.8-flash", () => {
     delete process.env.GEMINI_MODEL;
+    delete process.env.GEMINI_FALLBACK_MODEL;
     expect(DEFAULT_GEMINI_MODEL).toBe("gemini-4-hydrogen");
+    expect(DEFAULT_GEMINI_FALLBACK_MODEL).toBe("gemini-3.8-flash");
     expect(getConfiguredGeminiModel()).toBe("gemini-4-hydrogen");
+    expect(getConfiguredFallbackModel()).toBe("gemini-3.8-flash");
   });
 
-  it("respects GEMINI_MODEL environment override", () => {
-    process.env.GEMINI_MODEL = "gemini-4-hydrogen";
-    expect(getConfiguredGeminiModel()).toBe("gemini-4-hydrogen");
+  it("respects GEMINI_MODEL and GEMINI_FALLBACK_MODEL environment overrides", () => {
+    process.env.GEMINI_MODEL = "custom-primary-model";
+    process.env.GEMINI_FALLBACK_MODEL = "custom-fallback-model";
+    expect(getConfiguredGeminiModel()).toBe("custom-primary-model");
+    expect(getConfiguredFallbackModel()).toBe("custom-fallback-model");
   });
 
   it("validates structured analysis output and rejects missing required fields", () => {
@@ -236,5 +252,224 @@ describe("Duplicate Task Prevention", () => {
       existing
     );
     expect(completedCheck).toBeNull();
+  });
+});
+
+describe("Gemini Reliability: Retries, Backoff & Fallback to gemini-3.8-flash", () => {
+  const sampleParams = {
+    meetingTitle: "Reliability Review",
+    meetingDate: "2026-12-10",
+    userIdentity: "Harsh",
+    participants: ["Harsh", "Priya"],
+    transcript:
+      "Harsh: We decided to add fallback retries. I will ship the patch by 2026-12-12.",
+  };
+
+  const validJsonResponse = JSON.stringify({
+    executiveSummary: "Team aligned on adding Gemini fallback and retries.",
+    followUpReport: "## Follow-Up\n- Ship retry & fallback patch",
+    discussionPoints: [
+      {
+        topic: "API Reliability",
+        summary: "Discussed 503 handling and fallback.",
+        keyTakeaways: ["Use exponential backoff and fallback model"],
+        speakers: ["Harsh"],
+      },
+    ],
+    decisions: [
+      {
+        decision: "Add fallback retries",
+        rationale: "Mitigate 503 high demand errors.",
+        ownerIfMentioned: "Harsh",
+        supportingContext: "Harsh: We decided to add fallback retries.",
+      },
+    ],
+    blockers: [],
+    myActionItems: [
+      {
+        title: "Ship the retry and fallback patch",
+        description: "Implement retries and fallback to gemini-3.8-flash.",
+        assignedPerson: "Harsh",
+        assignmentConfidence: "high",
+        priority: "high",
+        explicitDeadline: "2026-12-12",
+        explicitDeadlineRaw: "by 2026-12-12",
+        sourceMeeting: "Reliability Review",
+        supportingContext: "Harsh: I will ship the patch by 2026-12-12.",
+        status: "pending",
+      },
+    ],
+    otherActionItems: [],
+    suggestedActions: [],
+    unresolvedQuestions: [],
+  });
+
+  it("retries primary model twice with exponential backoff + jitter on 503, then falls back to gemini-3.8-flash with identical prompt", async () => {
+    const seenRequests: GenerateRequest[] = [];
+    const sleepDelays: number[] = [];
+
+    const result = await analyzeWithFallback(
+      sampleParams,
+      async (req) => {
+        seenRequests.push(req);
+        if (req.model === "gemini-4-hydrogen") {
+          const err = new Error(
+            '{"error":{"code":503,"message":"This model is currently experiencing high demand.","status":"UNAVAILABLE"}}'
+          );
+          throw err;
+        }
+        return validJsonResponse;
+      },
+      {
+        primaryModel: "gemini-4-hydrogen",
+        fallbackModel: "gemini-3.8-flash",
+        baseDelayMs: 500,
+        maxDelayMs: 5000,
+        random: () => 0.5, // deterministic 1.0x multiplier
+        sleep: async (ms) => {
+          sleepDelays.push(ms);
+        },
+      }
+    );
+
+    // 3 attempts on primary (initial + 2 retries), then 1 successful attempt on fallback
+    expect(seenRequests.map((r) => r.model)).toEqual([
+      "gemini-4-hydrogen",
+      "gemini-4-hydrogen",
+      "gemini-4-hydrogen",
+      "gemini-3.8-flash",
+    ]);
+
+    // Exponential backoff applied before retry 1 (500ms) and retry 2 (1000ms)
+    expect(sleepDelays).toEqual([500, 1000]);
+
+    // Identical system prompt and transcript passed to fallback
+    expect(seenRequests[3].systemInstruction).toBe(
+      seenRequests[0].systemInstruction
+    );
+    expect(seenRequests[3].contents).toBe(seenRequests[0].contents);
+
+    expect(result.modelUsed).toBe("gemini-3.8-flash");
+    expect(result.primaryModel).toBe("gemini-4-hydrogen");
+    expect(result.fallbackUsed).toBe(true);
+    expect(result.attempts).toHaveLength(4);
+    expect(result.analysis.myActionItems[0].title).toBe(
+      "Ship the retry and fallback patch"
+    );
+  });
+
+  it("succeeds on primary model retry after transient 429 without calling fallback", async () => {
+    let calls = 0;
+    const result = await analyzeWithFallback(
+      sampleParams,
+      async (req) => {
+        calls++;
+        if (calls === 1) {
+          throw Object.assign(new Error("429 RESOURCE_EXHAUSTED"), {
+            status: 429,
+          });
+        }
+        expect(req.model).toBe("gemini-4-hydrogen");
+        return validJsonResponse;
+      },
+      {
+        primaryModel: "gemini-4-hydrogen",
+        fallbackModel: "gemini-3.8-flash",
+        sleep: async () => {},
+      }
+    );
+
+    expect(calls).toBe(2);
+    expect(result.modelUsed).toBe("gemini-4-hydrogen");
+    expect(result.fallbackUsed).toBe(false);
+  });
+
+  it("does NOT retry or fallback on invalid API key (401/403) or malformed request (400)", async () => {
+    const authModels: string[] = [];
+    await expect(
+      analyzeWithFallback(
+        sampleParams,
+        async (req) => {
+          authModels.push(req.model);
+          throw Object.assign(new Error("API_KEY_INVALID"), { status: 401 });
+        },
+        {
+          primaryModel: "gemini-4-hydrogen",
+          fallbackModel: "gemini-3.8-flash",
+          sleep: async () => {},
+        }
+      )
+    ).rejects.toThrow(/API key was rejected/i);
+    expect(authModels).toEqual(["gemini-4-hydrogen"]);
+
+    const badReqModels: string[] = [];
+    await expect(
+      analyzeWithFallback(
+        sampleParams,
+        async (req) => {
+          badReqModels.push(req.model);
+          throw Object.assign(new Error("INVALID_ARGUMENT"), { status: 400 });
+        },
+        {
+          primaryModel: "gemini-4-hydrogen",
+          fallbackModel: "gemini-3.8-flash",
+          sleep: async () => {},
+        }
+      )
+    ).rejects.toThrow(/rejected the request as invalid/i);
+    expect(badReqModels).toEqual(["gemini-4-hydrogen"]);
+  });
+
+  it("returns a clean human-readable error without raw API JSON when both primary and fallback fail", async () => {
+    let thrown: unknown;
+    try {
+      await analyzeWithFallback(
+        sampleParams,
+        async () => {
+          throw new Error(
+            '{"error":{"code":503,"message":"High demand","status":"UNAVAILABLE"}}'
+          );
+        },
+        {
+          primaryModel: "gemini-4-hydrogen",
+          fallbackModel: "gemini-3.8-flash",
+          sleep: async () => {},
+        }
+      );
+    } catch (err) {
+      thrown = err;
+    }
+
+    expect(thrown).toBeInstanceOf(GeminiAnalysisError);
+    const analysisErr = thrown as GeminiAnalysisError;
+    expect(analysisErr.message).toContain("gemini-4-hydrogen");
+    expect(analysisErr.message).toContain("gemini-3.8-flash");
+    expect(analysisErr.message).toContain("transcript has been preserved");
+    expect(analysisErr.message).not.toContain('{"error"');
+    expect(analysisErr.attempts).toHaveLength(6); // 3 primary + 3 fallback
+    expect(analysisErr.retryable).toBe(true);
+  });
+
+  it("computes bounded exponential backoff with jitter and classifies 503 cleanly", () => {
+    const low = computeBackoffDelay(0, {
+      baseDelayMs: 800,
+      maxDelayMs: 8000,
+      random: () => 0,
+    });
+    const high = computeBackoffDelay(0, {
+      baseDelayMs: 800,
+      maxDelayMs: 8000,
+      random: () => 1,
+    });
+    expect(low).toBe(400);
+    expect(high).toBe(1200);
+
+    const classified = classifyGeminiError(
+      new Error('{"error":{"code":503,"status":"UNAVAILABLE"}}'),
+      "gemini-4-hydrogen"
+    );
+    expect(classified.kind).toBe("transient");
+    expect(classified.status).toBe(503);
+    expect(classified.userMessage).not.toContain('{"error"');
   });
 });

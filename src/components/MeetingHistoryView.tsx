@@ -168,7 +168,7 @@ export function MeetingHistoryView({
                       }`}
                     >
                       <Sparkles className="h-3 w-3" />
-                      {activeMeeting.modelUsed}
+                      Processed by {activeMeeting.modelUsed}
                     </span>
                   </div>
                   <div className="mt-1.5 flex flex-wrap items-center gap-3 text-xs text-slate-500">

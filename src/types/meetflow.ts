@@ -118,10 +118,21 @@ export interface ReviewDraftTask extends ExtractedTask {
   duplicateMatch: DuplicateMatch | null;
 }
 
+export interface AnalysisAttempt {
+  model: string;
+  attempt: number;
+  outcome: "success" | "transient_error" | "fatal_error" | "invalid_response";
+  status: number | null;
+  message: string | null;
+}
+
 export interface AnalyzeResponsePayload {
   analysis: MeetingAnalysis;
   modelUsed: string;
   configuredModel: string;
+  fallbackModel: string | null;
+  fallbackUsed: boolean;
+  attempts: AnalysisAttempt[];
   isMock: boolean;
   mockReason?: string;
   analyzedAt: string;
@@ -129,6 +140,7 @@ export interface AnalyzeResponsePayload {
 
 export interface SystemStatus {
   configuredModel: string;
+  fallbackModel: string | null;
   hasGeminiApiKey: boolean;
   mockModeEnabled: boolean;
   storageBackend: "supabase" | "local-json";

@@ -6,17 +6,30 @@ import {
 import { runMockMeetingAnalysis } from "@/lib/mock-analyzer";
 import type {
   AnalyzeResponsePayload,
+  AnalysisAttempt,
   ExtractedTask,
   MeetingAnalysis,
 } from "@/types/meetflow";
 
 export const DEFAULT_GEMINI_MODEL = "gemini-4-hydrogen";
+export const DEFAULT_GEMINI_FALLBACK_MODEL = "gemini-3.8-flash";
+
+/** Max retries on the same model for transient errors (so up to 3 calls per model). */
+export const MAX_RETRIES_PER_MODEL = 2;
 
 export function getConfiguredGeminiModel(): string {
   const configured = process.env.GEMINI_MODEL?.trim();
   return configured && configured.length > 0
     ? configured
     : DEFAULT_GEMINI_MODEL;
+}
+
+export function getConfiguredFallbackModel(): string | null {
+  const raw = process.env.GEMINI_FALLBACK_MODEL;
+  if (raw === undefined) return DEFAULT_GEMINI_FALLBACK_MODEL;
+  const configured = raw.trim();
+  // Explicitly empty value disables fallback.
+  return configured.length > 0 ? configured : null;
 }
 
 export function isGeminiConfigured(): boolean {
@@ -75,13 +88,390 @@ function normalizeAnalysis(
 export class GeminiAnalysisError extends Error {
   public readonly statusCode: number;
   public readonly retryable: boolean;
+  public readonly attempts: AnalysisAttempt[];
 
-  constructor(message: string, statusCode = 502, retryable = true) {
+  constructor(
+    message: string,
+    statusCode = 502,
+    retryable = true,
+    attempts: AnalysisAttempt[] = []
+  ) {
     super(message);
     this.name = "GeminiAnalysisError";
     this.statusCode = statusCode;
     this.retryable = retryable;
+    this.attempts = attempts;
   }
+}
+
+// ---------------------------------------------------------------------------
+// Error classification
+// ---------------------------------------------------------------------------
+
+export type ErrorKind =
+  | "transient" // 503 / 429 / 5xx / network — retry, then fallback
+  | "auth" // invalid / missing key, permission denied — never fallback
+  | "bad_request" // malformed request — never fallback
+  | "model_not_found" // model id unavailable to this key — never retry, but see below
+  | "other"; // anything else — never fallback
+
+export interface ClassifiedError {
+  kind: ErrorKind;
+  status: number | null;
+  userMessage: string;
+}
+
+function extractStatus(err: unknown): number | null {
+  if (typeof err === "object" && err !== null) {
+    const e = err as { status?: unknown; code?: unknown; message?: unknown };
+    if (typeof e.status === "number") return e.status;
+    if (typeof e.code === "number") return e.code;
+    if (typeof e.message === "string") {
+      // @google/genai often embeds JSON like {"error":{"code":503,"status":"UNAVAILABLE"}}
+      const jsonCode = e.message.match(/"code"\s*:\s*(\d{3})/);
+      if (jsonCode) return Number(jsonCode[1]);
+      const leading = e.message.match(/\b(4\d{2}|5\d{2})\b/);
+      if (leading) return Number(leading[1]);
+    }
+  }
+  return null;
+}
+
+export function classifyGeminiError(
+  err: unknown,
+  model: string
+): ClassifiedError {
+  const status = extractStatus(err);
+  const message = err instanceof Error ? err.message : String(err ?? "");
+  const upper = message.toUpperCase();
+
+  if (
+    status === 401 ||
+    status === 403 ||
+    /API[_ ]KEY (NOT VALID|INVALID)|PERMISSION_DENIED|UNAUTHENTICATED/.test(upper)
+  ) {
+    return {
+      kind: "auth",
+      status: status ?? 401,
+      userMessage:
+        "The Gemini API key was rejected. Check that GEMINI_API_KEY is valid and has access to the configured models.",
+    };
+  }
+
+  if (status === 404 || /NOT_FOUND|IS NOT FOUND|MODEL.*NOT SUPPORTED/.test(upper)) {
+    return {
+      kind: "model_not_found",
+      status: status ?? 404,
+      userMessage: `Model "${model}" was not found or is not available for this API key. Check GEMINI_MODEL / GEMINI_FALLBACK_MODEL.`,
+    };
+  }
+
+  if (status === 400 || status === 413 || status === 422 || /INVALID_ARGUMENT/.test(upper)) {
+    return {
+      kind: "bad_request",
+      status: status ?? 400,
+      userMessage:
+        "Gemini rejected the request as invalid (the transcript may be too large or malformed). Try shortening the transcript.",
+    };
+  }
+
+  if (
+    status === 429 ||
+    status === 408 ||
+    (status !== null && status >= 500 && status <= 599) ||
+    /UNAVAILABLE|RESOURCE_EXHAUSTED|DEADLINE_EXCEEDED|OVERLOADED|HIGH DEMAND|ECONNRESET|ETIMEDOUT|ENOTFOUND|FETCH FAILED|NETWORK/.test(
+      upper
+    )
+  ) {
+    return {
+      kind: "transient",
+      status: status ?? 503,
+      userMessage:
+        status === 429
+          ? `Gemini rate limit reached for "${model}".`
+          : `Gemini model "${model}" is temporarily unavailable (high demand).`,
+    };
+  }
+
+  return {
+    kind: "other",
+    status,
+    userMessage: "Gemini returned an unexpected error. Please try again.",
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Retry + fallback orchestration (dependency-injectable for tests)
+// ---------------------------------------------------------------------------
+
+export interface GenerateRequest {
+  model: string;
+  contents: string;
+  systemInstruction: string;
+}
+
+/** Returns raw response text from the model, or throws the SDK error. */
+export type GenerateFn = (request: GenerateRequest) => Promise<string | undefined>;
+
+export interface RetryOptions {
+  maxRetries: number;
+  baseDelayMs: number;
+  maxDelayMs: number;
+  sleep: (ms: number) => Promise<void>;
+  random: () => number;
+}
+
+const defaultRetryOptions: RetryOptions = {
+  maxRetries: MAX_RETRIES_PER_MODEL,
+  baseDelayMs: 800,
+  maxDelayMs: 8000,
+  sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  random: Math.random,
+};
+
+/** Exponential backoff with full-ish jitter: base * 2^n, +/- up to 50%. */
+export function computeBackoffDelay(
+  retryIndex: number,
+  opts: Pick<RetryOptions, "baseDelayMs" | "maxDelayMs" | "random">
+): number {
+  const exp = Math.min(opts.maxDelayMs, opts.baseDelayMs * 2 ** retryIndex);
+  const jitterFactor = 0.5 + opts.random(); // 0.5x – 1.5x
+  return Math.round(Math.min(opts.maxDelayMs, exp * jitterFactor));
+}
+
+interface ModelRunSuccess {
+  ok: true;
+  analysis: MeetingAnalysis;
+}
+interface ModelRunFailure {
+  ok: false;
+  /** true when the failure may be resolved by trying another model */
+  fallbackEligible: boolean;
+  error: GeminiAnalysisError;
+}
+
+async function runModelWithRetries(
+  model: string,
+  request: Omit<GenerateRequest, "model">,
+  generate: GenerateFn,
+  opts: RetryOptions,
+  attempts: AnalysisAttempt[]
+): Promise<ModelRunSuccess | ModelRunFailure> {
+  let lastTransient: ClassifiedError | null = null;
+
+  for (let attempt = 0; attempt <= opts.maxRetries; attempt++) {
+    let text: string | undefined;
+    try {
+      text = await generate({ model, ...request });
+    } catch (err) {
+      const classified = classifyGeminiError(err, model);
+      attempts.push({
+        model,
+        attempt: attempt + 1,
+        outcome: classified.kind === "transient" ? "transient_error" : "fatal_error",
+        status: classified.status,
+        message: classified.userMessage,
+      });
+
+      if (classified.kind === "transient") {
+        lastTransient = classified;
+        if (attempt < opts.maxRetries) {
+          await opts.sleep(computeBackoffDelay(attempt, opts));
+          continue;
+        }
+        break; // retries exhausted -> fallback eligible
+      }
+
+      // Non-retryable: auth, bad request, model not found, other. No fallback.
+      const retryableByUser = classified.kind === "other";
+      return {
+        ok: false,
+        fallbackEligible: false,
+        error: new GeminiAnalysisError(
+          classified.userMessage,
+          classified.kind === "auth" ? 401 : classified.kind === "bad_request" ? 400 : 502,
+          retryableByUser,
+          attempts
+        ),
+      };
+    }
+
+    // Validate response (empty / invalid JSON / schema mismatch count as transient output failures)
+    const validation = validateModelOutput(text);
+    if (validation.ok) {
+      attempts.push({ model, attempt: attempt + 1, outcome: "success", status: 200, message: null });
+      return { ok: true, analysis: validation.analysis };
+    }
+
+    attempts.push({
+      model,
+      attempt: attempt + 1,
+      outcome: "invalid_response",
+      status: 200,
+      message: validation.reason,
+    });
+    lastTransient = {
+      kind: "transient",
+      status: 502,
+      userMessage: `Model "${model}" returned an invalid response (${validation.reason}).`,
+    };
+    if (attempt < opts.maxRetries) {
+      await opts.sleep(computeBackoffDelay(attempt, opts));
+      continue;
+    }
+  }
+
+  return {
+    ok: false,
+    fallbackEligible: true,
+    error: new GeminiAnalysisError(
+      lastTransient?.userMessage ?? `Model "${model}" failed.`,
+      lastTransient?.status === 429 ? 429 : 503,
+      true,
+      attempts
+    ),
+  };
+}
+
+function validateModelOutput(
+  text: string | undefined
+): { ok: true; analysis: MeetingAnalysis } | { ok: false; reason: string } {
+  if (!text || !text.trim()) return { ok: false, reason: "empty response" };
+  let json: unknown;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    return { ok: false, reason: "malformed JSON" };
+  }
+  const parsed = MeetingAnalysisSchema.safeParse(json);
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    return {
+      ok: false,
+      reason: `schema validation failed at ${issue.path.join(".") || "root"}`,
+    };
+  }
+  return { ok: true, analysis: parsed.data };
+}
+
+export interface LiveAnalysisResult {
+  analysis: MeetingAnalysis;
+  modelUsed: string;
+  primaryModel: string;
+  fallbackModel: string | null;
+  fallbackUsed: boolean;
+  attempts: AnalysisAttempt[];
+}
+
+/**
+ * Runs the primary model with retries; on exhausted transient failures switches to the
+ * fallback model (same system prompt, transcript and schema). Never saves anything —
+ * persistence only happens in a separate, deduplicated save step after user review,
+ * so retries can never create duplicate tasks.
+ */
+export async function analyzeWithFallback(
+  params: {
+    meetingTitle: string;
+    meetingDate: string;
+    userIdentity: string;
+    participants: string[];
+    transcript: string;
+  },
+  generate: GenerateFn,
+  overrides: Partial<RetryOptions> & {
+    primaryModel?: string;
+    fallbackModel?: string | null;
+  } = {}
+): Promise<LiveAnalysisResult> {
+  const opts: RetryOptions = { ...defaultRetryOptions, ...overrides };
+  const primaryModel = overrides.primaryModel ?? getConfiguredGeminiModel();
+  const fallbackModel =
+    overrides.fallbackModel !== undefined
+      ? overrides.fallbackModel
+      : getConfiguredFallbackModel();
+
+  const request = {
+    contents: [
+      `Meeting Title: ${params.meetingTitle}`,
+      `Meeting Date: ${params.meetingDate}`,
+      `Current User ("Me"): ${params.userIdentity}`,
+      `Known Participants: ${params.participants.length > 0 ? params.participants.join(", ") : "Infer from transcript"}`,
+      "",
+      "--- TRANSCRIPT START ---",
+      params.transcript,
+      "--- TRANSCRIPT END ---",
+    ].join("\n"),
+    systemInstruction: buildSystemInstruction(
+      params.userIdentity,
+      params.meetingDate
+    ),
+  };
+
+  const attempts: AnalysisAttempt[] = [];
+
+  const primary = await runModelWithRetries(primaryModel, request, generate, opts, attempts);
+  if (primary.ok) {
+    return {
+      analysis: normalizeAnalysis(primary.analysis, params.meetingTitle),
+      modelUsed: primaryModel,
+      primaryModel,
+      fallbackModel,
+      fallbackUsed: false,
+      attempts,
+    };
+  }
+
+  if (!primary.fallbackEligible) {
+    throw primary.error;
+  }
+
+  if (!fallbackModel || fallbackModel === primaryModel) {
+    throw new GeminiAnalysisError(
+      `${primary.error.message} No fallback model is configured. Your transcript is preserved — please retry shortly.`,
+      primary.error.statusCode,
+      true,
+      attempts
+    );
+  }
+
+  const fallback = await runModelWithRetries(fallbackModel, request, generate, opts, attempts);
+  if (fallback.ok) {
+    return {
+      analysis: normalizeAnalysis(fallback.analysis, params.meetingTitle),
+      modelUsed: fallbackModel,
+      primaryModel,
+      fallbackModel,
+      fallbackUsed: true,
+      attempts,
+    };
+  }
+
+  const fallbackReason = fallback.error.message;
+  throw new GeminiAnalysisError(
+    fallback.fallbackEligible
+      ? `Both "${primaryModel}" and fallback "${fallbackModel}" are currently unavailable. Your transcript has been preserved — please retry in a minute.`
+      : `${primary.error.message} Fallback "${fallbackModel}" also failed: ${fallbackReason}`,
+    fallback.error.statusCode,
+    fallback.error.retryable,
+    attempts
+  );
+}
+
+function createSdkGenerateFn(apiKey: string): GenerateFn {
+  const ai = new GoogleGenAI({ apiKey });
+  return async ({ model, contents, systemInstruction }) => {
+    const response = await ai.models.generateContent({
+      model,
+      contents,
+      config: {
+        systemInstruction,
+        responseMimeType: "application/json",
+        responseSchema: GEMINI_MEETING_ANALYSIS_SCHEMA,
+        temperature: 0.1,
+      },
+    });
+    return response.text;
+  };
 }
 
 export async function analyzeMeetingTranscript(params: {
@@ -93,6 +483,7 @@ export async function analyzeMeetingTranscript(params: {
   forceMock?: boolean;
 }): Promise<AnalyzeResponsePayload> {
   const configuredModel = getConfiguredGeminiModel();
+  const fallbackModel = getConfiguredFallbackModel();
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   const shouldUseMock =
     Boolean(params.forceMock) || isMockModeForced() || !apiKey;
@@ -113,90 +504,24 @@ export async function analyzeMeetingTranscript(params: {
       analysis: mockAnalysis,
       modelUsed: `mock (${configuredModel} schema)`,
       configuredModel,
+      fallbackModel,
+      fallbackUsed: false,
+      attempts: [],
       isMock: true,
       mockReason,
       analyzedAt: new Date().toISOString(),
     };
   }
 
-  const ai = new GoogleGenAI({ apiKey });
-
-  const prompt = [
-    `Meeting Title: ${params.meetingTitle}`,
-    `Meeting Date: ${params.meetingDate}`,
-    `Current User ("Me"): ${params.userIdentity}`,
-    `Known Participants: ${params.participants.length > 0 ? params.participants.join(", ") : "Infer from transcript"}`,
-    "",
-    "--- TRANSCRIPT START ---",
-    params.transcript,
-    "--- TRANSCRIPT END ---",
-  ].join("\n");
-
-  let rawText: string | undefined;
-  try {
-    const response = await ai.models.generateContent({
-      model: configuredModel,
-      contents: prompt,
-      config: {
-        systemInstruction: buildSystemInstruction(
-          params.userIdentity,
-          params.meetingDate
-        ),
-        responseMimeType: "application/json",
-        responseSchema: GEMINI_MEETING_ANALYSIS_SCHEMA,
-        temperature: 0.1,
-      },
-    });
-    rawText = response.text;
-  } catch (err) {
-    const message =
-      err instanceof Error ? err.message : "Unknown Gemini API error";
-    const isAuthError = /api key|unauthorized|401|403/i.test(message);
-    throw new GeminiAnalysisError(
-      `Gemini (${configuredModel}) request failed: ${message}`,
-      isAuthError ? 401 : 502,
-      !isAuthError
-    );
-  }
-
-  if (!rawText || !rawText.trim()) {
-    throw new GeminiAnalysisError(
-      `Gemini (${configuredModel}) returned an empty response.`,
-      502,
-      true
-    );
-  }
-
-  let parsedJson: unknown;
-  try {
-    parsedJson = JSON.parse(rawText);
-  } catch {
-    throw new GeminiAnalysisError(
-      `Gemini (${configuredModel}) returned invalid JSON. Please retry.`,
-      502,
-      true
-    );
-  }
-
-  const validation = MeetingAnalysisSchema.safeParse(parsedJson);
-  if (!validation.success) {
-    const issueSummary = validation.error.issues
-      .slice(0, 3)
-      .map((i) => `${i.path.join(".")}: ${i.message}`)
-      .join("; ");
-    throw new GeminiAnalysisError(
-      `AI response failed JSON schema validation: ${issueSummary}`,
-      502,
-      true
-    );
-  }
-
-  const normalized = normalizeAnalysis(validation.data, params.meetingTitle);
+  const result = await analyzeWithFallback(params, createSdkGenerateFn(apiKey!));
 
   return {
-    analysis: normalized,
-    modelUsed: configuredModel,
-    configuredModel,
+    analysis: result.analysis,
+    modelUsed: result.modelUsed,
+    configuredModel: result.primaryModel,
+    fallbackModel: result.fallbackModel,
+    fallbackUsed: result.fallbackUsed,
+    attempts: result.attempts,
     isMock: false,
     analyzedAt: new Date().toISOString(),
   };

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   AlertTriangle,
@@ -23,6 +23,7 @@ import {
   Users,
 } from "lucide-react";
 import type {
+  AnalysisAttempt,
   AnalyzeResponsePayload,
   AssignmentConfidence,
   ReviewDraftTask,
@@ -47,9 +48,11 @@ interface AnalyzeMeetingViewProps {
   }) => Promise<void>;
 }
 
+const DRAFT_STORAGE_KEY = "meetflow_unsaved_transcript_draft";
+
 const LOADING_STAGES = [
   "Sending transcript securely to server-side API...",
-  "Running Gemini 4 Hydrogen structured JSON extraction...",
+  "Running Gemini 4 Hydrogen structured JSON extraction (with automatic retry & fallback)...",
   "Validating response against MeetFlow JSON schema...",
   "Checking candidate tasks for duplicates against active tasks...",
 ];
@@ -75,7 +78,50 @@ export function AnalyzeMeetingView({
   const [errorState, setErrorState] = useState<{
     message: string;
     retryable: boolean;
+    attempts?: AnalysisAttempt[];
   } | null>(null);
+
+  // Restore any preserved unsaved transcript draft on mount
+  useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem(DRAFT_STORAGE_KEY);
+      if (!saved) return;
+      const parsed = JSON.parse(saved) as {
+        meetingTitle?: string;
+        meetingDate?: string;
+        participantsText?: string;
+        transcript?: string;
+      };
+      if (parsed.transcript && !transcript) {
+        if (parsed.meetingTitle) setMeetingTitle(parsed.meetingTitle);
+        if (parsed.meetingDate) setMeetingDate(parsed.meetingDate);
+        if (parsed.participantsText) setParticipantsText(parsed.participantsText);
+        setTranscript(parsed.transcript);
+      }
+    } catch {
+      // Ignore storage read errors
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Automatically preserve transcript draft locally so failures or reloads never lose it
+  useEffect(() => {
+    try {
+      if (transcript.trim() || meetingTitle.trim()) {
+        window.localStorage.setItem(
+          DRAFT_STORAGE_KEY,
+          JSON.stringify({
+            meetingTitle,
+            meetingDate,
+            participantsText,
+            transcript,
+          })
+        );
+      }
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [meetingTitle, meetingDate, participantsText, transcript]);
 
   const [analysisPayload, setAnalysisPayload] =
     useState<AnalyzeResponsePayload | null>(null);
@@ -200,8 +246,9 @@ export function AnalyzeMeetingView({
       const data = await response.json();
       if (!response.ok) {
         setErrorState({
-          message: data.error || "Meeting analysis failed. Please try again.",
+          message: data.error || "Meeting analysis failed. Your transcript has been preserved — please retry.",
           retryable: data.retryable !== false,
+          attempts: Array.isArray(data.attempts) ? data.attempts : undefined,
         });
         return;
       }
@@ -348,6 +395,12 @@ export function AnalyzeMeetingView({
       if (!res.ok) {
         setSaveError(data.error || "Failed to save meeting and tasks.");
         return;
+      }
+
+      try {
+        window.localStorage.removeItem(DRAFT_STORAGE_KEY);
+      } catch {
+        // Ignore storage errors
       }
 
       await onSaved({
@@ -617,16 +670,21 @@ export function AnalyzeMeetingView({
                   className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
                     analysisPayload.isMock
                       ? "bg-amber-100 text-amber-800"
-                      : "bg-indigo-100 text-indigo-800"
+                      : analysisPayload.fallbackUsed
+                        ? "bg-sky-100 text-sky-800"
+                        : "bg-indigo-100 text-indigo-800"
                   }`}
                 >
                   <Sparkles className="h-3 w-3" />
-                  {analysisPayload.modelUsed}
+                  Processed by {analysisPayload.modelUsed}
+                  {analysisPayload.fallbackUsed && " (Fallback)"}
                 </span>
               </div>
               <p className="mt-0.5 text-xs text-slate-500">
                 Review AI-extracted summaries, edit tasks, confirm suggested
                 actions, and save to your workspace.
+                {analysisPayload.fallbackUsed &&
+                  ` Primary model (${analysisPayload.configuredModel}) was temporarily unavailable, so MeetFlow automatically switched to ${analysisPayload.modelUsed}.`}
                 {analysisPayload.mockReason && ` (${analysisPayload.mockReason})`}
               </p>
             </div>
@@ -974,8 +1032,17 @@ export function AnalyzeMeetingView({
             Powered by{" "}
             <span className="font-semibold text-indigo-700">
               {systemStatus.configuredModel}
-            </span>{" "}
-            with strict JSON schema validation and anti-hallucination grounding.
+            </span>
+            {systemStatus.fallbackModel && (
+              <>
+                {" "}
+                with automatic fallback to{" "}
+                <span className="font-semibold text-slate-700">
+                  {systemStatus.fallbackModel}
+                </span>
+              </>
+            )}{" "}
+            and strict JSON schema validation.
           </p>
         </div>
 
@@ -1179,16 +1246,27 @@ export function AnalyzeMeetingView({
           </div>
         )}
 
-        {/* Error State with Retry */}
+        {/* Error State with Retry & Preserved Transcript Confirmation */}
         {errorState && (
           <div className="mt-4 flex flex-col gap-3 rounded-xl border border-rose-200 bg-rose-50 p-4 sm:flex-row sm:items-center sm:justify-between">
             <div className="flex items-start gap-2.5 text-sm text-rose-900">
               <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
               <div>
-                <div className="font-semibold">Analysis Error</div>
+                <div className="font-semibold">Unable to Complete Analysis</div>
                 <p className="mt-0.5 text-xs text-rose-800">
                   {errorState.message}
                 </p>
+                {errorState.attempts && errorState.attempts.length > 0 && (
+                  <p className="mt-1 text-[11px] text-rose-700/90">
+                    Models tried:{" "}
+                    {Array.from(
+                      new Set(errorState.attempts.map((a) => a.model))
+                    ).join(" → ")}{" "}
+                    ({errorState.attempts.length} total attempt
+                    {errorState.attempts.length === 1 ? "" : "s"}). Your
+                    transcript is preserved safely above.
+                  </p>
+                )}
               </div>
             </div>
             {errorState.retryable && (

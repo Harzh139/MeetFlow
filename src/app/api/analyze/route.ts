@@ -3,6 +3,8 @@ import { AnalyzeRequestSchema } from "@/lib/schema";
 import { analyzeMeetingTranscript, GeminiAnalysisError } from "@/lib/gemini";
 
 export const dynamic = "force-dynamic";
+// Allow time for retries + fallback model on serverless hosts (e.g. Vercel)
+export const maxDuration = 120;
 
 export async function POST(request: Request) {
   try {
@@ -30,18 +32,16 @@ export async function POST(request: Request) {
         {
           error: err.message,
           retryable: err.retryable,
+          attempts: err.attempts,
         },
         { status: err.statusCode }
       );
     }
 
-    const message =
-      err instanceof Error
-        ? err.message
-        : "Unexpected error during meeting analysis.";
     return NextResponse.json(
       {
-        error: message,
+        error:
+          "An unexpected server error occurred while analyzing the meeting. Your transcript has been preserved — please retry.",
         retryable: true,
       },
       { status: 500 }

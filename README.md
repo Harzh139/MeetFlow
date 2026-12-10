@@ -16,6 +16,7 @@ Copy `.env.example` to `.env.local`:
 ```bash
 GEMINI_API_KEY=your_gemini_api_key_here
 GEMINI_MODEL=gemini-4-hydrogen
+GEMINI_FALLBACK_MODEL=gemini-3.8-flash
 MOCK_AI=false
 
 # Optional Supabase persistence (run supabase/schema.sql in your project)
