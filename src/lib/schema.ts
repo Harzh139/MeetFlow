@@ -2,6 +2,11 @@ import { z } from "zod";
 import { Type, type Schema } from "@google/genai";
 
 export const AssignmentConfidenceSchema = z.enum(["high", "medium", "low"]);
+export const AssignmentTypeSchema = z.enum([
+  "explicit",
+  "unclear",
+  "unassigned",
+]);
 export const TaskPrioritySchema = z.enum(["urgent", "high", "medium", "low"]);
 export const TaskStatusSchema = z.enum([
   "pending",
@@ -49,7 +54,9 @@ export const ExtractedTaskSchema = z.object({
   title: z.string().min(1),
   description: z.string().min(1),
   assignedPerson: z.string().nullable().default(null),
+  assignmentType: AssignmentTypeSchema.default("explicit"),
   assignmentConfidence: AssignmentConfidenceSchema.default("medium"),
+  involvedPeople: z.array(z.string()).default([]),
   priority: TaskPrioritySchema.default("medium"),
   explicitDeadline: IsoDateOrNullSchema.default(null),
   explicitDeadlineRaw: z.string().nullable().default(null),
@@ -94,6 +101,8 @@ export const SaveMeetingTaskInputSchema = z.object({
   title: z.string().trim().min(1).max(300),
   description: z.string().trim().min(1).max(2000),
   assignedPerson: z.string().trim().nullable().default(null),
+  assignmentType: AssignmentTypeSchema.default("explicit"),
+  involvedPeople: z.array(z.string().trim().min(1)).default([]),
   category: TaskCategorySchema.default("mine"),
   assignmentConfidence: AssignmentConfidenceSchema.default("medium"),
   priority: TaskPrioritySchema.default("medium"),
@@ -126,6 +135,8 @@ export const UpdateTaskRequestSchema = z.object({
   title: z.string().trim().min(1).max(300).optional(),
   description: z.string().trim().min(1).max(2000).optional(),
   assignedPerson: z.string().trim().nullable().optional(),
+  assignmentType: AssignmentTypeSchema.optional(),
+  involvedPeople: z.array(z.string().trim().min(1)).optional(),
   category: TaskCategorySchema.optional(),
   assignmentConfidence: AssignmentConfidenceSchema.optional(),
   priority: TaskPrioritySchema.optional(),
@@ -159,13 +170,25 @@ const geminiExtractedTaskSchema: Schema = {
       type: Type.STRING,
       nullable: true,
       description:
-        "Name of the explicitly assigned owner, or null if no owner was explicitly stated. Never invent an owner.",
+        "Name of the primary task owner ONLY if explicitly assigned or accepted. Set to null if unassigned. Never assume someone is the owner merely because they were mentioned or involved.",
+    },
+    assignmentType: {
+      type: Type.STRING,
+      enum: ["explicit", "unclear", "unassigned"],
+      description:
+        "'explicit' if a single owner clearly committed or was directly assigned; 'unclear' if ownership is ambiguous between multiple people or implied without confirmation; 'unassigned' if no owner was named.",
     },
     assignmentConfidence: {
       type: Type.STRING,
       enum: ["high", "medium", "low"],
       description:
-        "high if explicitly accepted/assigned by name; medium if implied by role/context; low if ambiguous or unassigned.",
+        "high ONLY if explicitly accepted or directly assigned by name; medium if strongly implied; low if ambiguous, unclear, or unassigned. NEVER increase confidence merely because a person's name appears in the discussion.",
+    },
+    involvedPeople: {
+      type: Type.ARRAY,
+      items: { type: Type.STRING },
+      description:
+        "Other people involved in completing, reviewing, or collaborating on the task (distinct from the primary task owner).",
     },
     priority: {
       type: Type.STRING,
@@ -177,13 +200,13 @@ const geminiExtractedTaskSchema: Schema = {
       type: Type.STRING,
       nullable: true,
       description:
-        "Explicit deadline normalized to YYYY-MM-DD relative to meetingDate ONLY if explicitly mentioned. Otherwise null. Never invent deadlines.",
+        "due_date normalized to YYYY-MM-DD ONLY when a specific deadline is explicitly stated or clearly established in the meeting. Resolve relative deadlines (tomorrow, next Monday, by Friday) strictly from meetingDate, NEVER from today's date. If no deadline is mentioned, MUST be null.",
     },
     explicitDeadlineRaw: {
       type: Type.STRING,
       nullable: true,
       description:
-        "Verbatim deadline phrasing from the transcript (e.g. 'by Friday afternoon'), or null if none.",
+        "Verbatim deadline phrasing from the transcript (e.g. 'tomorrow', 'next Monday', 'by Friday'), or null if no deadline was mentioned.",
     },
     sourceMeeting: {
       type: Type.STRING,
@@ -210,7 +233,9 @@ const geminiExtractedTaskSchema: Schema = {
     "title",
     "description",
     "assignedPerson",
+    "assignmentType",
     "assignmentConfidence",
+    "involvedPeople",
     "priority",
     "explicitDeadline",
     "explicitDeadlineRaw",

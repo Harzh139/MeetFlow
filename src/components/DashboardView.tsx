@@ -497,7 +497,7 @@ export function DashboardView({
                         {task.status.replace("_", " ")}
                       </span>
 
-                      {/* Owner + Confidence */}
+                      {/* Owner + Involved + Confidence */}
                       <span className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-0.5 font-medium text-slate-700">
                         <User className="h-3 w-3 text-slate-400" />
                         {task.assignedPerson ?? "Unassigned"}
@@ -506,7 +506,21 @@ export function DashboardView({
                             ME
                           </span>
                         )}
+                        {task.assignmentType === "unclear" && (
+                          <span className="ml-0.5 rounded bg-amber-100 px-1 text-[10px] font-semibold text-amber-800">
+                            UNCLEAR
+                          </span>
+                        )}
                       </span>
+
+                      {task.involvedPeople && task.involvedPeople.length > 0 && (
+                        <span
+                          className="inline-flex items-center rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-slate-600"
+                          title="People involved in completing this task (distinct from owner)"
+                        >
+                          Involved: {task.involvedPeople.join(", ")}
+                        </span>
+                      )}
 
                       <span
                         className={`inline-flex items-center rounded-md border px-2 py-0.5 font-medium ${CONFIDENCE_STYLES[task.assignmentConfidence]}`}

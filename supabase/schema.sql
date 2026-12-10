@@ -19,6 +19,8 @@ create table if not exists public.tasks (
   title text not null,
   description text not null,
   assigned_person text,
+  assignment_type text not null check (assignment_type in ('explicit', 'unclear', 'unassigned')) default 'explicit',
+  involved_people jsonb not null default '[]'::jsonb,
   category text not null check (category in ('mine', 'other', 'suggested')),
   assignment_confidence text not null check (assignment_confidence in ('high', 'medium', 'low')),
   priority text not null check (priority in ('urgent', 'high', 'medium', 'low')),
@@ -43,3 +45,11 @@ create index if not exists idx_tasks_scheduled_date on public.tasks(scheduled_da
 create index if not exists idx_tasks_explicit_deadline on public.tasks(explicit_deadline);
 create index if not exists idx_tasks_fingerprint on public.tasks(fingerprint);
 create index if not exists idx_meetings_date on public.meetings(meeting_date desc);
+
+-- Non-destructive migration for existing MeetFlow Supabase deployments
+alter table public.tasks
+  add column if not exists assignment_type text not null default 'explicit'
+    check (assignment_type in ('explicit', 'unclear', 'unassigned'));
+
+alter table public.tasks
+  add column if not exists involved_people jsonb not null default '[]'::jsonb;

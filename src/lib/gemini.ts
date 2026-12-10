@@ -4,6 +4,10 @@ import {
   MeetingAnalysisSchema,
 } from "@/lib/schema";
 import { runMockMeetingAnalysis } from "@/lib/mock-analyzer";
+import {
+  getWeekdayName,
+  resolveDeadlineFromMeetingDate,
+} from "@/lib/deadlines";
 import type {
   AnalyzeResponsePayload,
   AnalysisAttempt,
@@ -41,47 +45,108 @@ export function isMockModeForced(): boolean {
 }
 
 function buildSystemInstruction(userIdentity: string, meetingDate: string): string {
+  const weekday = getWeekdayName(meetingDate);
+  const meetingDateLabel = weekday ? `${meetingDate} (${weekday})` : meetingDate;
+
   return [
     "You are MeetFlow's precision Meeting-to-Action Intelligence Engine.",
     "Your job is to analyze meeting transcripts and return a strictly structured JSON object matching the provided schema.",
     "",
-    "CRITICAL GROUNDING & ANTI-HALLUCINATION RULES:",
+    "CRITICAL GROUNDING, DEADLINE & OWNERSHIP RULES:",
     "1. NEVER invent commitments, task owners, deadlines, or decisions that are not supported by the transcript.",
-    "2. If no deadline is explicitly stated for a task, set explicitDeadline to null and explicitDeadlineRaw to null.",
-    "3. If a relative deadline IS explicitly stated (e.g., 'by Friday', 'tomorrow'), resolve explicitDeadline to YYYY-MM-DD using meetingDate (" +
-      meetingDate +
-      ") and preserve the exact spoken phrase in explicitDeadlineRaw.",
-    "4. If no person is explicitly assigned to a task, set assignedPerson to null, assignmentConfidence to 'low', and place the item in suggestedActions.",
-    `5. Categorize explicitly committed tasks assigned to "${userIdentity}" (or matching aliases of "${userIdentity}") under myActionItems.`,
-    "6. Categorize explicitly committed tasks assigned to other named participants under otherActionItems.",
-    "7. Categorize implied follow-ups, tentative suggestions ('maybe we should...'), or unconfirmed/unassigned items under suggestedActions with a clear reasonForSuggestion.",
-    "8. Every extracted task, decision, and blocker MUST include a verbatim or near-verbatim supportingContext quote from the transcript.",
-    "9. Produce a crisp executiveSummary and a shareable Markdown followUpReport.",
+    "2. NEVER assume a task's scheduled date is its deadline.",
+    "3. Only populate explicitDeadline (due_date) when a specific deadline is explicitly stated or clearly established in the meeting. If no deadline is mentioned, BOTH explicitDeadline and explicitDeadlineRaw MUST be null.",
+    `4. Relative deadlines such as "tomorrow", "next Monday", and "by Friday" MUST be resolved strictly using the meeting date (${meetingDateLabel}), NEVER the current date. Always copy the exact spoken deadline phrase into explicitDeadlineRaw.`,
+    "5. Distinguish clearly between the primary task owner (assignedPerson) and other people involved in completing, reviewing, or collaborating on the task (involvedPeople). Do NOT assign someone as the owner just because they are involved or mentioned.",
+    "6. For ambiguous ownership (e.g., multiple possible owners, 'we should', or unclear handoff), set assignmentType to 'unclear', assignmentConfidence to 'low', and place the item in suggestedActions so the user can confirm.",
+    "7. NEVER increase assignmentConfidence simply because a person's name appears in the discussion. Only mark assignmentConfidence as 'high' when the owner explicitly commits or is directly and unambiguously assigned.",
+    "8. Keep explicit commitments (myActionItems and otherActionItems) strictly separate from suggestions, ideas, and tentative follow-ups (suggestedActions).",
+    `9. Categorize explicitly committed tasks owned by "${userIdentity}" (or matching aliases of "${userIdentity}") under myActionItems.`,
+    "10. Categorize explicitly committed tasks owned by another named participant under otherActionItems.",
+    "11. Every extracted task, decision, and blocker MUST include a verbatim or near-verbatim supportingContext quote from the transcript.",
+    "12. Produce a crisp executiveSummary and a shareable Markdown followUpReport.",
   ].join("\n");
 }
 
 function sanitizeTasks(
   tasks: ExtractedTask[],
-  meetingTitle: string
+  meetingTitle: string,
+  meetingDate: string
 ): ExtractedTask[] {
-  return tasks.map((task) => ({
-    ...task,
-    sourceMeeting: meetingTitle,
-    assignedPerson: task.assignedPerson?.trim() || null,
-    explicitDeadline: task.explicitDeadline?.trim() || null,
-    explicitDeadlineRaw: task.explicitDeadlineRaw?.trim() || null,
-  }));
+  return tasks.map((task) => {
+    const owner = task.assignedPerson?.trim() || null;
+    const rawDeadline = task.explicitDeadlineRaw?.trim() || null;
+
+    // Enforce Rule 2, 3 & 5:
+    // - If no explicit deadline phrasing was captured from the transcript, due_date MUST be null.
+    // - If relative/explicit deadline phrasing WAS captured, deterministically resolve against meetingDate.
+    let resolvedDeadline: string | null = null;
+    if (rawDeadline) {
+      const deterministic = resolveDeadlineFromMeetingDate(
+        rawDeadline,
+        meetingDate
+      );
+      resolvedDeadline =
+        deterministic.dueDate ?? task.explicitDeadline?.trim() ?? null;
+    }
+
+    // Enforce Rule 6, 7 & 9:
+    // - Distinct owner vs involvedPeople
+    // - Ambiguous/unassigned ownership never gets inflated confidence
+    const ownerLower = owner?.toLowerCase() ?? "";
+    const involvedPeople = Array.from(
+      new Set(
+        (task.involvedPeople ?? [])
+          .map((p) => p.trim())
+          .filter((p) => p.length > 0 && p.toLowerCase() !== ownerLower)
+      )
+    );
+
+    let assignmentType = task.assignmentType ?? (owner ? "explicit" : "unassigned");
+    if (!owner && assignmentType === "explicit") {
+      assignmentType = "unassigned";
+    }
+
+    let assignmentConfidence = task.assignmentConfidence ?? "medium";
+    if (!owner || assignmentType === "unclear" || assignmentType === "unassigned") {
+      assignmentConfidence = "low";
+    }
+
+    return {
+      ...task,
+      sourceMeeting: meetingTitle,
+      assignedPerson: owner,
+      assignmentType,
+      assignmentConfidence,
+      involvedPeople,
+      explicitDeadline: resolvedDeadline,
+      explicitDeadlineRaw: resolvedDeadline ? rawDeadline : null,
+    };
+  });
 }
 
 function normalizeAnalysis(
   analysis: MeetingAnalysis,
-  meetingTitle: string
+  meetingTitle: string,
+  meetingDate: string
 ): MeetingAnalysis {
   return {
     ...analysis,
-    myActionItems: sanitizeTasks(analysis.myActionItems, meetingTitle),
-    otherActionItems: sanitizeTasks(analysis.otherActionItems, meetingTitle),
-    suggestedActions: sanitizeTasks(analysis.suggestedActions, meetingTitle),
+    myActionItems: sanitizeTasks(
+      analysis.myActionItems,
+      meetingTitle,
+      meetingDate
+    ),
+    otherActionItems: sanitizeTasks(
+      analysis.otherActionItems,
+      meetingTitle,
+      meetingDate
+    ),
+    suggestedActions: sanitizeTasks(
+      analysis.suggestedActions,
+      meetingTitle,
+      meetingDate
+    ),
   };
 }
 
@@ -412,7 +477,11 @@ export async function analyzeWithFallback(
   const primary = await runModelWithRetries(primaryModel, request, generate, opts, attempts);
   if (primary.ok) {
     return {
-      analysis: normalizeAnalysis(primary.analysis, params.meetingTitle),
+      analysis: normalizeAnalysis(
+        primary.analysis,
+        params.meetingTitle,
+        params.meetingDate
+      ),
       modelUsed: primaryModel,
       primaryModel,
       fallbackModel,
@@ -437,7 +506,11 @@ export async function analyzeWithFallback(
   const fallback = await runModelWithRetries(fallbackModel, request, generate, opts, attempts);
   if (fallback.ok) {
     return {
-      analysis: normalizeAnalysis(fallback.analysis, params.meetingTitle),
+      analysis: normalizeAnalysis(
+        fallback.analysis,
+        params.meetingTitle,
+        params.meetingDate
+      ),
       modelUsed: fallbackModel,
       primaryModel,
       fallbackModel,
@@ -497,7 +570,8 @@ export async function analyzeMeetingTranscript(params: {
 
     const mockAnalysis = normalizeAnalysis(
       runMockMeetingAnalysis(params),
-      params.meetingTitle
+      params.meetingTitle,
+      params.meetingDate
     );
 
     return {

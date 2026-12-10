@@ -1,4 +1,5 @@
 export type AssignmentConfidence = "high" | "medium" | "low";
+export type AssignmentType = "explicit" | "unclear" | "unassigned";
 export type TaskPriority = "urgent" | "high" | "medium" | "low";
 export type TaskStatus = "pending" | "in_progress" | "completed" | "deferred";
 export type TaskCategory = "mine" | "other" | "suggested";
@@ -36,7 +37,9 @@ export interface ExtractedTask {
   title: string;
   description: string;
   assignedPerson: string | null;
+  assignmentType: AssignmentType;
   assignmentConfidence: AssignmentConfidence;
+  involvedPeople: string[];
   priority: TaskPriority;
   explicitDeadline: string | null;
   explicitDeadlineRaw: string | null;
@@ -69,6 +72,8 @@ export interface TaskRecord {
   title: string;
   description: string;
   assignedPerson: string | null;
+  assignmentType: AssignmentType;
+  involvedPeople: string[];
   category: TaskCategory;
   assignmentConfidence: AssignmentConfidence;
   priority: TaskPriority;
@@ -113,6 +118,7 @@ export interface DuplicateMatch {
 export interface ReviewDraftTask extends ExtractedTask {
   draftId: string;
   category: TaskCategory;
+  scheduledDate: string;
   selected: boolean;
   confirmed: boolean;
   duplicateMatch: DuplicateMatch | null;

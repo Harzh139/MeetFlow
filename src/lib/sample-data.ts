@@ -168,7 +168,9 @@ Nadia: Should we enable real-time Slack digest notifications for all workspaces 
           description:
             "Migrate the billing export job from offset to cursor-based pagination and cover 50k-row batching with an integration test.",
           assignedPerson: "Harsh",
+          assignmentType: "explicit",
           assignmentConfidence: "high",
+          involvedPeople: [],
           priority: "urgent",
           explicitDeadline: twoDaysAgo,
           explicitDeadlineRaw: `by ${twoDaysAgo}`,
@@ -181,7 +183,9 @@ Nadia: Should we enable real-time Slack digest notifications for all workspaces 
           description:
             "Complete the rollback playbook and confirm automated database snapshot restoration before Q4 launch.",
           assignedPerson: "Harsh",
+          assignmentType: "explicit",
           assignmentConfidence: "high",
+          involvedPeople: [],
           priority: "high",
           explicitDeadline: null,
           explicitDeadlineRaw: null,
@@ -197,7 +201,9 @@ Nadia: Should we enable real-time Slack digest notifications for all workspaces 
           description:
             "Draft Q4 customer-facing release notes and circulate the changelog for review.",
           assignedPerson: "Nadia",
+          assignmentType: "explicit",
           assignmentConfidence: "high",
+          involvedPeople: [],
           priority: "medium",
           explicitDeadline: yesterday,
           explicitDeadlineRaw: `by ${yesterday}`,
@@ -210,7 +216,9 @@ Nadia: Should we enable real-time Slack digest notifications for all workspaces 
           description:
             "Measure read-replica failover duration under staging load and publish benchmark metrics.",
           assignedPerson: "Ananya",
+          assignmentType: "explicit",
           assignmentConfidence: "high",
+          involvedPeople: [],
           priority: "medium",
           explicitDeadline: inThreeDays,
           explicitDeadlineRaw: `by ${inThreeDays}`,
@@ -225,7 +233,9 @@ Nadia: Should we enable real-time Slack digest notifications for all workspaces 
           description:
             "Align on whether real-time Slack digest notifications launch opt-in or enabled by default.",
           assignedPerson: null,
+          assignmentType: "unclear",
           assignmentConfidence: "low",
+          involvedPeople: ["Nadia"],
           priority: "low",
           explicitDeadline: null,
           explicitDeadlineRaw: null,
@@ -255,6 +265,8 @@ Nadia: Should we enable real-time Slack digest notifications for all workspaces 
       description:
         "Migrate the billing export job from offset to cursor-based pagination and cover 50k-row batching with an integration test.",
       assignedPerson: "Harsh",
+      assignmentType: "explicit",
+      involvedPeople: [],
       category: "mine",
       assignmentConfidence: "high",
       priority: "urgent",
@@ -293,6 +305,8 @@ Nadia: Should we enable real-time Slack digest notifications for all workspaces 
       description:
         "Complete the rollback playbook and confirm automated database snapshot restoration before Q4 launch.",
       assignedPerson: "Harsh",
+      assignmentType: "explicit",
+      involvedPeople: [],
       category: "mine",
       assignmentConfidence: "high",
       priority: "high",
@@ -328,6 +342,8 @@ Nadia: Should we enable real-time Slack digest notifications for all workspaces 
       description:
         "Draft Q4 customer-facing release notes and circulate the changelog for review.",
       assignedPerson: "Nadia",
+      assignmentType: "explicit",
+      involvedPeople: [],
       category: "other",
       assignmentConfidence: "high",
       priority: "medium",
@@ -355,6 +371,8 @@ Nadia: Should we enable real-time Slack digest notifications for all workspaces 
       description:
         "Measure read-replica failover duration under staging load and publish benchmark metrics.",
       assignedPerson: "Ananya",
+      assignmentType: "explicit",
+      involvedPeople: [],
       category: "other",
       assignmentConfidence: "high",
       priority: "medium",

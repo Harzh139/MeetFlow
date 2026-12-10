@@ -1,4 +1,5 @@
 import { MeetingAnalysisSchema } from "@/lib/schema";
+import { resolveDeadlineFromMeetingDate } from "@/lib/deadlines";
 import type {
   BlockerItem,
   DecisionItem,
@@ -38,82 +39,19 @@ function parseTranscriptLines(transcript: string): Utterance[] {
   });
 }
 
-function extractExplicitDeadline(
-  text: string,
-  meetingDate: string
-): { iso: string | null; raw: string | null } {
-  // Match explicit YYYY-MM-DD dates
-  const isoMatch = text.match(
-    /\b(?:by|before|on|due)\s+(\d{4}-\d{2}-\d{2})\b/i
-  );
-  if (isoMatch) {
-    return { iso: isoMatch[1], raw: isoMatch[0] };
-  }
-
-  const standaloneIso = text.match(/\b(\d{4}-\d{2}-\d{2})\b/);
-  if (standaloneIso) {
-    return { iso: standaloneIso[1], raw: standaloneIso[1] };
-  }
-
-  // Match "by today" or "by tomorrow"
-  if (/\b(?:by|before|due)\s+today\b/i.test(text)) {
-    return { iso: meetingDate, raw: "by today" };
-  }
-  if (/\b(?:by|before|due)\s+tomorrow\b/i.test(text)) {
-    const base = new Date(`${meetingDate}T00:00:00`);
-    if (!Number.isNaN(base.getTime())) {
-      base.setDate(base.getDate() + 1);
-      const y = base.getFullYear();
-      const m = String(base.getMonth() + 1).padStart(2, "0");
-      const d = String(base.getDate()).padStart(2, "0");
-      return { iso: `${y}-${m}-${d}`, raw: "by tomorrow" };
-    }
-  }
-
-  // Match explicit "Month Day" e.g. "by Dec 15" or "by January 20"
-  const monthMap: Record<string, number> = {
-    jan: 1,
-    january: 1,
-    feb: 2,
-    february: 2,
-    mar: 3,
-    march: 3,
-    apr: 4,
-    april: 4,
-    may: 5,
-    jun: 6,
-    june: 6,
-    jul: 7,
-    july: 7,
-    aug: 8,
-    august: 8,
-    sep: 9,
-    sept: 9,
-    september: 9,
-    oct: 10,
-    october: 10,
-    nov: 11,
-    november: 11,
-    dec: 12,
-    december: 12,
-  };
-  const monthDateMatch = text.match(
-    /\b(?:by|before|on|due)\s+(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+(\d{1,2})(?:st|nd|rd|th)?\b/i
-  );
-  if (monthDateMatch) {
-    const year = Number(meetingDate.slice(0, 4)) || new Date().getFullYear();
-    const monthNum = monthMap[monthDateMatch[1].toLowerCase()];
-    const dayNum = Number(monthDateMatch[2]);
-    if (monthNum && dayNum >= 1 && dayNum <= 31) {
-      return {
-        iso: `${year}-${String(monthNum).padStart(2, "0")}-${String(dayNum).padStart(2, "0")}`,
-        raw: monthDateMatch[0],
-      };
-    }
-  }
-
-  // Never invent a deadline if none was explicitly stated
-  return { iso: null, raw: null };
+function findInvolvedParticipants(
+  sentence: string,
+  owner: string | null,
+  knownParticipants: string[]
+): string[] {
+  const lower = sentence.toLowerCase();
+  const ownerLower = owner?.toLowerCase() ?? "";
+  return knownParticipants.filter((participant) => {
+    const pLower = participant.trim().toLowerCase();
+    if (!pLower || pLower === ownerLower) return false;
+    const escaped = pLower.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return new RegExp(`\\b${escaped}\\b`, "i").test(lower);
+  });
 }
 
 function inferPriority(text: string): TaskPriority {
@@ -253,27 +191,38 @@ export function runMockMeetingAnalysis(params: {
         });
       }
 
-      // 4. Suggested / unconfirmed actions
+      // 4. Suggested / unconfirmed actions & ideas (kept separate from explicit commitments)
       if (
-        /\b(maybe someone should|we should probably|might also help to|maybe we should|let me double-check)\b/.test(
+        /\b(maybe someone should|we should probably|might also help to|maybe we should|let me double-check|someone should|idea:|we could|either .+ or .+ can)\b/.test(
           lower
         )
       ) {
-        const deadline = extractExplicitDeadline(sentence, meetingDate);
+        const deadline = resolveDeadlineFromMeetingDate(sentence, meetingDate);
         const isSelfTentative = /\blet me double-check\b/i.test(lower);
+        const isAmbiguous = /\b(either .+ or|we should probably|someone should)\b/i.test(
+          lower
+        );
+        const owner = isSelfTentative ? utterance.speaker : null;
         suggestedActions.push({
           title: cleanTaskTitle(sentence),
           description: sentence,
-          assignedPerson: isSelfTentative ? utterance.speaker : null,
-          assignmentConfidence: isSelfTentative ? "medium" : "low",
+          assignedPerson: owner,
+          assignmentType: isAmbiguous ? "unclear" : owner ? "unclear" : "unassigned",
+          assignmentConfidence: "low",
+          involvedPeople: findInvolvedParticipants(
+            sentence,
+            owner,
+            detectedSpeakers
+          ),
           priority: inferPriority(sentence),
-          explicitDeadline: deadline.iso,
+          explicitDeadline: deadline.dueDate,
           explicitDeadlineRaw: deadline.raw,
           sourceMeeting: meetingTitle,
           supportingContext: utterance.rawLine,
           status: "pending",
-          reasonForSuggestion:
-            "Mentioned as a tentative or unassigned follow-up; requires confirmation before committing.",
+          reasonForSuggestion: isAmbiguous
+            ? "Ownership is ambiguous — please confirm who owns this action before saving."
+            : "Mentioned as a suggestion or tentative idea; requires confirmation before committing.",
         });
         continue;
       }
@@ -283,15 +232,22 @@ export function runMockMeetingAnalysis(params: {
         /\b(i'll|i will|i also need to|i need to)\b/i.test(sentence) &&
         !/\bdon't want to\b/i.test(lower)
       ) {
-        const deadline = extractExplicitDeadline(sentence, meetingDate);
+        const deadline = resolveDeadlineFromMeetingDate(sentence, meetingDate);
         const owner = utterance.speaker;
+        const involvedPeople = findInvolvedParticipants(
+          sentence,
+          owner,
+          detectedSpeakers
+        );
         const task: ExtractedTask = {
           title: cleanTaskTitle(sentence),
           description: sentence,
           assignedPerson: owner,
+          assignmentType: owner ? "explicit" : "unclear",
           assignmentConfidence: owner ? "high" : "low",
+          involvedPeople,
           priority: inferPriority(sentence),
-          explicitDeadline: deadline.iso,
+          explicitDeadline: deadline.dueDate,
           explicitDeadlineRaw: deadline.raw,
           sourceMeeting: meetingTitle,
           supportingContext: utterance.rawLine,
@@ -305,9 +261,10 @@ export function runMockMeetingAnalysis(params: {
         } else {
           suggestedActions.push({
             ...task,
+            assignmentType: "unclear",
             assignmentConfidence: "low",
             reasonForSuggestion:
-              "Commitment detected without an identified speaker label.",
+              "Commitment detected without an identified speaker label — please confirm owner.",
           });
         }
       }

@@ -35,13 +35,26 @@ export function getStorageBackend(): "supabase" | "local-json" {
   return getSupabaseClient() ? "supabase" : "local-json";
 }
 
+function normalizeStoredTask(task: TaskRecord): TaskRecord {
+  return {
+    ...task,
+    assignmentType:
+      task.assignmentType ?? (task.assignedPerson ? "explicit" : "unassigned"),
+    involvedPeople: Array.isArray(task.involvedPeople)
+      ? task.involvedPeople
+      : [],
+  };
+}
+
 async function readLocalDb(): Promise<LocalDatabase> {
   try {
     const raw = await fs.readFile(DB_FILE, "utf-8");
     const parsed = JSON.parse(raw) as LocalDatabase;
     return {
       meetings: Array.isArray(parsed.meetings) ? parsed.meetings : [],
-      tasks: Array.isArray(parsed.tasks) ? parsed.tasks : [],
+      tasks: Array.isArray(parsed.tasks)
+        ? parsed.tasks.map(normalizeStoredTask)
+        : [],
     };
   } catch (err: unknown) {
     const code = (err as NodeJS.ErrnoException)?.code;
@@ -68,6 +81,12 @@ function mapSupabaseTaskRow(row: Record<string, unknown>): TaskRecord {
     title: String(row.title),
     description: String(row.description),
     assignedPerson: row.assigned_person ? String(row.assigned_person) : null,
+    assignmentType:
+      (row.assignment_type as TaskRecord["assignmentType"] | undefined) ??
+      (row.assigned_person ? "explicit" : "unassigned"),
+    involvedPeople: Array.isArray(row.involved_people)
+      ? (row.involved_people as string[])
+      : [],
     category: row.category as TaskRecord["category"],
     assignmentConfidence:
       row.assignment_confidence as TaskRecord["assignmentConfidence"],
@@ -103,6 +122,8 @@ function mapTaskToSupabaseRow(task: TaskRecord): Record<string, unknown> {
     title: task.title,
     description: task.description,
     assigned_person: task.assignedPerson,
+    assignment_type: task.assignmentType,
+    involved_people: task.involvedPeople,
     category: task.category,
     assignment_confidence: task.assignmentConfidence,
     priority: task.priority,
@@ -196,6 +217,8 @@ export interface CreateTaskInput {
   title: string;
   description: string;
   assignedPerson: string | null;
+  assignmentType?: TaskRecord["assignmentType"];
+  involvedPeople?: string[];
   category: TaskRecord["category"];
   assignmentConfidence: TaskRecord["assignmentConfidence"];
   priority: TaskRecord["priority"];
@@ -262,6 +285,10 @@ export async function saveMeetingWithTasks(params: {
       title: input.title,
       description: input.description,
       assignedPerson: input.assignedPerson,
+      assignmentType:
+        input.assignmentType ??
+        (input.assignedPerson ? "explicit" : "unassigned"),
+      involvedPeople: input.involvedPeople ?? [],
       category: input.category,
       assignmentConfidence: input.assignmentConfidence,
       priority: input.priority,
@@ -351,6 +378,10 @@ export async function createSingleTask(
     title: input.title,
     description: input.description,
     assignedPerson: input.assignedPerson,
+    assignmentType:
+      input.assignmentType ??
+      (input.assignedPerson ? "explicit" : "unassigned"),
+    involvedPeople: input.involvedPeople ?? [],
     category: input.category,
     assignmentConfidence: input.assignmentConfidence,
     priority: input.priority,
@@ -393,6 +424,8 @@ export async function updateTaskById(
       | "title"
       | "description"
       | "assignedPerson"
+      | "assignmentType"
+      | "involvedPeople"
       | "category"
       | "assignmentConfidence"
       | "priority"

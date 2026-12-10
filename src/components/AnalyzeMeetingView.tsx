@@ -177,13 +177,16 @@ export function AnalyzeMeetingView({
           existingTasks
         );
         const isSuggested = category === "suggested";
+        const needsOwnershipConfirmation = item.assignmentType === "unclear";
         drafts.push({
           ...item,
           draftId: `${category}-${index}-${Date.now()}`,
           category,
-          // Uncheck duplicates and unconfirmed suggested actions by default
-          selected: !duplicateMatch && !isSuggested,
-          confirmed: !isSuggested,
+          scheduledDate: systemStatus.today,
+          // Uncheck duplicates, suggested actions, and unclear-ownership items by default
+          selected:
+            !duplicateMatch && !isSuggested && !needsOwnershipConfirmation,
+          confirmed: !isSuggested && !needsOwnershipConfirmation,
           duplicateMatch,
         });
       });
@@ -299,11 +302,18 @@ export function AnalyzeMeetingView({
     );
   }
 
-  function confirmSuggestedDraft(draftId: string) {
+  function confirmDraft(draftId: string) {
     setDraftTasks((prev) =>
       prev.map((draft) =>
         draft.draftId === draftId
-          ? { ...draft, confirmed: true, selected: !draft.duplicateMatch }
+          ? {
+              ...draft,
+              confirmed: true,
+              assignmentType: draft.assignedPerson
+                ? "explicit"
+                : draft.assignmentType,
+              selected: !draft.duplicateMatch,
+            }
           : draft
       )
     );
@@ -315,11 +325,14 @@ export function AnalyzeMeetingView({
       title: "",
       description: "",
       assignedPerson: userIdentity || null,
+      assignmentType: userIdentity ? "explicit" : "unassigned",
+      involvedPeople: [],
       category: "mine",
       assignmentConfidence: "high",
       priority: "medium",
       explicitDeadline: null,
       explicitDeadlineRaw: null,
+      scheduledDate: systemStatus.today,
       sourceMeeting: meetingTitle.trim() || "Untitled Meeting",
       supportingContext: "Manually added during task review.",
       status: "pending",
@@ -359,12 +372,14 @@ export function AnalyzeMeetingView({
         title: d.title.trim(),
         description: d.description.trim() || d.title.trim(),
         assignedPerson: d.assignedPerson?.trim() || null,
+        assignmentType: d.assignmentType,
+        involvedPeople: d.involvedPeople ?? [],
         category: d.category,
         assignmentConfidence: d.assignmentConfidence,
         priority: d.priority,
         explicitDeadline: d.explicitDeadline?.trim() || null,
         explicitDeadlineRaw: d.explicitDeadlineRaw?.trim() || null,
-        scheduledDate: systemStatus.today,
+        scheduledDate: d.scheduledDate || systemStatus.today,
         sourceMeeting: meetingTitle.trim(),
         supportingContext:
           d.supportingContext.trim() || "Extracted from meeting transcript.",
@@ -456,24 +471,30 @@ export function AnalyzeMeetingView({
           </div>
         )}
 
-        {/* Suggested action confirmation prompt */}
-        {draft.category === "suggested" && !draft.confirmed && (
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-200 bg-indigo-50/70 px-3 py-2 text-xs text-indigo-950">
-            <div>
-              <span className="font-semibold">Requires confirmation:</span>{" "}
-              {draft.reasonForSuggestion ||
-                "Implied or unassigned follow-up from the discussion."}
+        {/* Ambiguous ownership OR suggested action confirmation prompt */}
+        {(draft.assignmentType === "unclear" ||
+          draft.category === "suggested") &&
+          !draft.confirmed && (
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-200 bg-indigo-50/70 px-3 py-2 text-xs text-indigo-950">
+              <div>
+                <span className="font-semibold">
+                  {draft.assignmentType === "unclear"
+                    ? "Ownership unclear — confirm owner:"
+                    : "Requires confirmation:"}
+                </span>{" "}
+                {draft.reasonForSuggestion ||
+                  "Ownership was ambiguous in the discussion. Confirm the owner below before saving."}
+              </div>
+              <button
+                type="button"
+                onClick={() => confirmDraft(draft.draftId)}
+                className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-indigo-700"
+              >
+                <Check className="h-3.5 w-3.5" />
+                Confirm & Include
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={() => confirmSuggestedDraft(draft.draftId)}
-              className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-indigo-700"
-            >
-              <Check className="h-3.5 w-3.5" />
-              Confirm & Include
-            </button>
-          </div>
-        )}
+          )}
 
         <div className="flex items-start gap-3">
           <input
@@ -520,10 +541,15 @@ export function AnalyzeMeetingView({
               className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-700 focus:border-indigo-500 focus:outline-none"
             />
 
-            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-5">
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-6">
               <div>
-                <label className="mb-1 block text-[10px] font-semibold uppercase tracking-wide text-slate-500">
-                  Assigned Person
+                <label className="mb-1 flex items-center justify-between text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                  <span>Owner</span>
+                  {draft.assignmentType === "unclear" && (
+                    <span className="rounded bg-amber-100 px-1 text-[9px] font-bold text-amber-800">
+                      UNCLEAR
+                    </span>
+                  )}
                 </label>
                 <input
                   type="text"
@@ -531,6 +557,9 @@ export function AnalyzeMeetingView({
                   onChange={(e) =>
                     updateDraftTask(draft.draftId, {
                       assignedPerson: e.target.value || null,
+                      assignmentType: e.target.value.trim()
+                        ? "explicit"
+                        : "unassigned",
                     })
                   }
                   placeholder="Unassigned"
@@ -579,7 +608,7 @@ export function AnalyzeMeetingView({
 
               <div>
                 <label className="mb-1 block text-[10px] font-semibold uppercase tracking-wide text-slate-500">
-                  Confidence
+                  Assignment Confidence
                 </label>
                 <select
                   value={draft.assignmentConfidence}
@@ -598,30 +627,87 @@ export function AnalyzeMeetingView({
               </div>
 
               <div>
-                <label className="mb-1 flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wide text-slate-500">
-                  <Lock className="h-2.5 w-2.5 text-indigo-500" />
-                  Explicit Deadline
+                <label className="mb-1 flex items-center justify-between text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                  <span className="inline-flex items-center gap-1">
+                    <Lock className="h-2.5 w-2.5 text-indigo-500" />
+                    Due Date
+                  </span>
+                  {draft.explicitDeadline && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateDraftTask(draft.draftId, {
+                          explicitDeadline: null,
+                          explicitDeadlineRaw: null,
+                        })
+                      }
+                      className="text-[9px] font-semibold text-slate-400 hover:text-rose-600"
+                    >
+                      Clear
+                    </button>
+                  )}
                 </label>
-                <div className="flex gap-1">
-                  <input
-                    type="date"
-                    value={draft.explicitDeadline ?? ""}
-                    onChange={(e) =>
-                      updateDraftTask(draft.draftId, {
-                        explicitDeadline: e.target.value || null,
-                        explicitDeadlineRaw: e.target.value || null,
-                      })
-                    }
-                    className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none"
-                  />
-                </div>
+                <input
+                  type="date"
+                  value={draft.explicitDeadline ?? ""}
+                  onChange={(e) =>
+                    updateDraftTask(draft.draftId, {
+                      explicitDeadline: e.target.value || null,
+                      explicitDeadlineRaw: e.target.value || null,
+                    })
+                  }
+                  title={
+                    draft.explicitDeadlineRaw
+                      ? `Extracted from "${draft.explicitDeadlineRaw}" relative to meeting date`
+                      : "Only populated when an explicit deadline is stated in the meeting"
+                  }
+                  className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none"
+                />
+                {!draft.explicitDeadline && (
+                  <div className="mt-0.5 text-[10px] text-slate-400">
+                    None stated (null)
+                  </div>
+                )}
+              </div>
+
+              <div>
+                <label className="mb-1 block text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                  Scheduled Date
+                </label>
+                <input
+                  type="date"
+                  value={draft.scheduledDate}
+                  onChange={(e) =>
+                    updateDraftTask(draft.draftId, {
+                      scheduledDate: e.target.value || systemStatus.today,
+                    })
+                  }
+                  title="Daily dashboard display date (separate from due date)"
+                  className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none"
+                />
               </div>
             </div>
+
+            {draft.involvedPeople && draft.involvedPeople.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-600">
+                <span className="font-semibold text-slate-500">
+                  People involved (collaborators):
+                </span>
+                {draft.involvedPeople.map((person) => (
+                  <span
+                    key={person}
+                    className="rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 font-medium text-slate-700"
+                  >
+                    {person}
+                  </span>
+                ))}
+              </div>
+            )}
 
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 px-3 py-2 text-[11px] text-slate-600">
               <span className="italic">
                 <strong className="not-italic text-slate-500">
-                  Transcript context:
+                  Supporting context:
                 </strong>{" "}
                 &ldquo;{draft.supportingContext}&rdquo;
               </span>

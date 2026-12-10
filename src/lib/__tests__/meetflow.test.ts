@@ -15,6 +15,7 @@ import {
 } from "@/lib/gemini";
 import { applyDailyRollover, isTaskOverdue } from "@/lib/rollover";
 import { computeTaskFingerprint, findDuplicateTask } from "@/lib/dedup";
+import { resolveDeadlineFromMeetingDate } from "@/lib/deadlines";
 import type { TaskRecord } from "@/types/meetflow";
 
 function makeTask(overrides: Partial<TaskRecord> = {}): TaskRecord {
@@ -26,6 +27,8 @@ function makeTask(overrides: Partial<TaskRecord> = {}): TaskRecord {
     title,
     description: overrides.description ?? "Switch offset pagination to cursor pagination.",
     assignedPerson,
+    assignmentType: overrides.assignmentType ?? "explicit",
+    involvedPeople: overrides.involvedPeople ?? [],
     category: overrides.category ?? "mine",
     assignmentConfidence: overrides.assignmentConfidence ?? "high",
     priority: overrides.priority ?? "high",
@@ -471,5 +474,124 @@ describe("Gemini Reliability: Retries, Backoff & Fallback to gemini-3.8-flash", 
     expect(classified.kind).toBe("transient");
     expect(classified.status).toBe(503);
     expect(classified.userMessage).not.toContain('{"error"');
+  });
+});
+
+describe("Task Extraction Rules: Meeting-Date Relative Deadlines & Ownership Clarity", () => {
+  it("resolves relative deadlines strictly from meetingDate (never current date) and returns null when none mentioned", () => {
+    // Meeting on Thursday, 2026-12-03 (distinct from current date 2026-12-10)
+    const meetingDate = "2026-12-03";
+
+    expect(
+      resolveDeadlineFromMeetingDate("I will send the spec tomorrow.", meetingDate)
+    ).toEqual({ dueDate: "2026-12-04", raw: "tomorrow" });
+
+    expect(
+      resolveDeadlineFromMeetingDate("Please finish this by Friday.", meetingDate)
+    ).toEqual({ dueDate: "2026-12-04", raw: "by Friday" });
+
+    expect(
+      resolveDeadlineFromMeetingDate("Let's wrap up next Monday.", meetingDate)
+    ).toEqual({ dueDate: "2026-12-07", raw: "next Monday" });
+
+    // No deadline mentioned -> strictly null
+    expect(
+      resolveDeadlineFromMeetingDate(
+        "Harsh will review Priya's pull request with Marcus.",
+        meetingDate
+      )
+    ).toEqual({ dueDate: null, raw: null });
+  });
+
+  it("enforces null due_date when no deadline phrasing exists, resolves relative deadlines via meetingDate, separates involvedPeople, and caps unclear ownership confidence", async () => {
+    const meetingDate = "2026-12-03"; // Thursday
+    const modelOutputWithDrift = JSON.stringify({
+      executiveSummary: "Team discussed release tasks.",
+      followUpReport: "## Follow-Up",
+      discussionPoints: [],
+      decisions: [],
+      blockers: [],
+      myActionItems: [
+        {
+          title: "Send onboarding guide to Kenji",
+          description: "Share SCIM guide with Kenji.",
+          assignedPerson: "Harsh",
+          assignmentType: "explicit",
+          assignmentConfidence: "high",
+          involvedPeople: ["Harsh", "Kenji"],
+          priority: "high",
+          // Suppose model mistakenly resolved "tomorrow" using today (2026-12-10 -> 2026-12-11)
+          explicitDeadline: "2026-12-11",
+          explicitDeadlineRaw: "tomorrow",
+          sourceMeeting: "Sync",
+          supportingContext: "Harsh: I will send the onboarding guide to Kenji tomorrow.",
+          status: "pending",
+        },
+        {
+          title: "Refactor billing query",
+          description: "Clean up billing query.",
+          assignedPerson: "Harsh",
+          assignmentType: "explicit",
+          assignmentConfidence: "high",
+          involvedPeople: [],
+          priority: "medium",
+          // Model tried to populate a date even though no deadline was spoken (raw is null)
+          explicitDeadline: "2026-12-10",
+          explicitDeadlineRaw: null,
+          sourceMeeting: "Sync",
+          supportingContext: "Harsh: I will refactor the billing query.",
+          status: "pending",
+        },
+      ],
+      otherActionItems: [],
+      suggestedActions: [
+        {
+          title: "Draft Legal FAQ summary",
+          description: "Either Elena or Marcus could draft this.",
+          assignedPerson: "Elena",
+          assignmentType: "unclear",
+          // Model mistakenly inflated confidence to high because Elena was named
+          assignmentConfidence: "high",
+          involvedPeople: ["Elena", "Marcus"],
+          priority: "low",
+          explicitDeadline: null,
+          explicitDeadlineRaw: null,
+          sourceMeeting: "Sync",
+          supportingContext: "Maybe Elena or Marcus can draft a Legal FAQ.",
+          status: "pending",
+          reasonForSuggestion: "Ambiguous ownership between Elena and Marcus.",
+        },
+      ],
+      unresolvedQuestions: [],
+    });
+
+    const result = await analyzeWithFallback(
+      {
+        meetingTitle: "Sync",
+        meetingDate,
+        userIdentity: "Harsh",
+        participants: ["Harsh", "Kenji", "Elena", "Marcus"],
+        transcript: "Harsh: I will send the onboarding guide to Kenji tomorrow.",
+      },
+      async () => modelOutputWithDrift,
+      { sleep: async () => {} }
+    );
+
+    const firstTask = result.analysis.myActionItems[0];
+    // Corrected deterministically from meetingDate (2026-12-03 + 1 day = 2026-12-04)
+    expect(firstTask.explicitDeadline).toBe("2026-12-04");
+    // Owner excluded from involvedPeople
+    expect(firstTask.involvedPeople).toEqual(["Kenji"]);
+
+    const secondTask = result.analysis.myActionItems[1];
+    // No spoken deadline -> due_date forced to null
+    expect(secondTask.explicitDeadline).toBeNull();
+    expect(secondTask.explicitDeadlineRaw).toBeNull();
+
+    const unclearTask = result.analysis.suggestedActions[0];
+    expect(unclearTask.assignmentType).toBe("unclear");
+    // Unclear ownership confidence capped at "low"
+    expect(unclearTask.assignmentConfidence).toBe("low");
+    expect(unclearTask.involvedPeople).toEqual(["Marcus"]);
   });
 });
