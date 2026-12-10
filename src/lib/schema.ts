@@ -4,6 +4,8 @@ import { Type, type Schema } from "@google/genai";
 export const AssignmentConfidenceSchema = z.enum(["high", "medium", "low"]);
 export const AssignmentTypeSchema = z.enum([
   "explicit",
+  "strongly_inferred",
+  "suggested",
   "unclear",
   "unassigned",
 ]);
@@ -16,6 +18,13 @@ export const TaskStatusSchema = z.enum([
 ]);
 export const TaskCategorySchema = z.enum(["mine", "other", "suggested"]);
 export const BlockerImpactSchema = z.enum(["high", "medium", "low"]);
+export const DecisionStatusSchema = z.enum(["finalized", "pending_approval"]);
+export const CommitmentStatusSchema = z.enum([
+  "open",
+  "completed",
+  "at_risk",
+  "dismissed",
+]);
 
 const IsoDateOrNullSchema = z
   .string()
@@ -32,6 +41,7 @@ export const DiscussionPointSchema = z.object({
 export const DecisionItemSchema = z.object({
   decision: z.string().min(1),
   rationale: z.string().default(""),
+  status: DecisionStatusSchema.default("finalized"),
   ownerIfMentioned: z.string().nullable().default(null),
   supportingContext: z.string().min(1),
 });
@@ -48,6 +58,23 @@ export const UnresolvedQuestionSchema = z.object({
   question: z.string().min(1),
   context: z.string().default(""),
   raisedByIfMentioned: z.string().nullable().default(null),
+});
+
+export const FollowUpItemSchema = z.object({
+  item: z.string().min(1),
+  ownerIfMentioned: z.string().nullable().default(null),
+  expectedDeliverable: z.string().default(""),
+  dueDateIfMentioned: IsoDateOrNullSchema.default(null),
+  supportingContext: z.string().min(1),
+});
+
+export const ExtractedCommitmentSchema = z.object({
+  commitment: z.string().min(1),
+  owner: z.string().min(1),
+  expectedDeadline: IsoDateOrNullSchema.default(null),
+  expectedDeadlineRaw: z.string().nullable().default(null),
+  supportingContext: z.string().min(1),
+  relatedTaskTitle: z.string().nullable().default(null),
 });
 
 export const ExtractedTaskSchema = z.object({
@@ -68,6 +95,7 @@ export const ExtractedTaskSchema = z.object({
 
 export const MeetingAnalysisSchema = z.object({
   executiveSummary: z.string().min(1),
+  meetingObjective: z.string().default(""),
   followUpReport: z.string().min(1),
   discussionPoints: z.array(DiscussionPointSchema).default([]),
   decisions: z.array(DecisionItemSchema).default([]),
@@ -75,6 +103,8 @@ export const MeetingAnalysisSchema = z.object({
   myActionItems: z.array(ExtractedTaskSchema).default([]),
   otherActionItems: z.array(ExtractedTaskSchema).default([]),
   suggestedActions: z.array(ExtractedTaskSchema).default([]),
+  followUps: z.array(FollowUpItemSchema).default([]),
+  commitments: z.array(ExtractedCommitmentSchema).default([]),
   unresolvedQuestions: z.array(UnresolvedQuestionSchema).default([]),
 });
 
@@ -112,8 +142,11 @@ export const SaveMeetingTaskInputSchema = z.object({
     .string()
     .regex(/^\d{4}-\d{2}-\d{2}$/)
     .optional(),
-  sourceMeeting: z.string().trim().min(1),
-  supportingContext: z.string().trim().min(1),
+  sourceMeeting: z.string().trim().min(1).default("Manual Task"),
+  supportingContext: z.string().trim().min(1).default("Created manually"),
+  notes: z.string().max(4000).optional().default(""),
+  disableRollover: z.boolean().optional().default(false),
+  fixedDate: z.boolean().optional().default(false),
   status: TaskStatusSchema.default("pending"),
   confirmed: z.boolean().default(true),
   allowDuplicate: z.boolean().optional().default(false),
@@ -128,6 +161,13 @@ export const SaveMeetingRequestSchema = z.object({
   analysis: MeetingAnalysisSchema,
   modelUsed: z.string().min(1),
   isMock: z.boolean().default(false),
+  externalMeetingId: z.string().nullable().optional(),
+  sourceProvider: z.enum(["manual", "wispr_flow"]).optional().default("manual"),
+  processingStatus: z
+    .enum(["pending_transcript", "processing", "processed", "failed"])
+    .optional()
+    .default("processed"),
+  meetingEndedAt: z.string().nullable().optional(),
   tasks: z.array(SaveMeetingTaskInputSchema).default([]),
 });
 
@@ -146,8 +186,66 @@ export const UpdateTaskRequestSchema = z.object({
     .string()
     .regex(/^\d{4}-\d{2}-\d{2}$/)
     .optional(),
+  notes: z.string().max(4000).optional(),
+  disableRollover: z.boolean().optional(),
+  fixedDate: z.boolean().optional(),
   status: TaskStatusSchema.optional(),
   confirmed: z.boolean().optional(),
+});
+
+export const CreateCommitmentSchema = z.object({
+  commitment: z.string().trim().min(1).max(500),
+  owner: z.string().trim().min(1).max(120),
+  sourceMeetingId: z.string().nullable().optional().default(null),
+  sourceMeeting: z.string().trim().min(1).default("Manual Commitment"),
+  meetingDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  expectedDeadline: IsoDateOrNullSchema.optional().default(null),
+  expectedDeadlineRaw: z.string().nullable().optional().default(null),
+  status: CommitmentStatusSchema.optional().default("open"),
+  relatedTaskId: z.string().nullable().optional().default(null),
+  supportingContext: z.string().trim().min(1).default("Added manually"),
+});
+
+export const UpdateCommitmentSchema = z.object({
+  commitment: z.string().trim().min(1).max(500).optional(),
+  owner: z.string().trim().min(1).max(120).optional(),
+  expectedDeadline: IsoDateOrNullSchema.optional(),
+  expectedDeadlineRaw: z.string().nullable().optional(),
+  status: CommitmentStatusSchema.optional(),
+  relatedTaskId: z.string().nullable().optional(),
+});
+
+export const UpdateSettingsSchema = z.object({
+  userIdentity: z.string().trim().min(1).max(100).optional(),
+  timezone: z.string().trim().min(1).max(100).optional(),
+  dailyRolloverTime: z
+    .string()
+    .regex(/^\d{2}:\d{2}$/, "Expected HH:MM 24-hour time")
+    .optional(),
+  autoRolloverEnabled: z.boolean().optional(),
+  syncEnabled: z.boolean().optional(),
+  syncIntervalMinutes: z.number().int().min(5).max(1440).optional(),
+  primaryModel: z.string().trim().min(1).max(100).optional(),
+  fallbackModel: z.string().trim().max(100).optional(),
+  notifications: z
+    .object({
+      overdueAlerts: z.boolean().optional(),
+      commitmentReminders: z.boolean().optional(),
+      syncNotifications: z.boolean().optional(),
+      rolloverSummary: z.boolean().optional(),
+    })
+    .optional(),
+});
+
+export const MemoryQueryRequestSchema = z.object({
+  query: z.string().trim().min(2, "Please enter a question to search").max(500),
+  limit: z.number().int().min(1).max(15).optional().default(6),
+});
+
+export const WeeklyReviewOutputSchema = z.object({
+  summary: z.string().min(1),
+  observations: z.array(z.string().min(1)).default([]),
+  suggestedImprovements: z.array(z.string().min(1)).default([]),
 });
 
 /**
@@ -170,13 +268,13 @@ const geminiExtractedTaskSchema: Schema = {
       type: Type.STRING,
       nullable: true,
       description:
-        "Name of the primary task owner ONLY if explicitly assigned or accepted. Set to null if unassigned. Never assume someone is the owner merely because they were mentioned or involved.",
+        "Name of the primary task owner ONLY if explicitly assigned or strongly inferred. Set to null if unassigned. Never assume someone is the owner merely because they were mentioned or involved.",
     },
     assignmentType: {
       type: Type.STRING,
-      enum: ["explicit", "unclear", "unassigned"],
+      enum: ["explicit", "strongly_inferred", "suggested", "unclear", "unassigned"],
       description:
-        "'explicit' if a single owner clearly committed or was directly assigned; 'unclear' if ownership is ambiguous between multiple people or implied without confirmation; 'unassigned' if no owner was named.",
+        "'explicit' if a single owner clearly committed or was directly assigned; 'strongly_inferred' if ownership is strongly implied by role/context but not explicitly confirmed; 'suggested' for recommended follow-ups; 'unclear' if ownership is ambiguous; 'unassigned' if no owner was named.",
     },
     assignmentConfidence: {
       type: Type.STRING,
@@ -220,7 +318,8 @@ const geminiExtractedTaskSchema: Schema = {
     status: {
       type: Type.STRING,
       enum: ["pending", "in_progress", "completed", "deferred"],
-      description: "Initial task status; usually 'pending' unless stated as already in progress or completed.",
+      description:
+        "Initial task status; usually 'pending' unless stated as already in progress or completed.",
     },
     reasonForSuggestion: {
       type: Type.STRING,
@@ -253,10 +352,14 @@ export const GEMINI_MEETING_ANALYSIS_SCHEMA: Schema = {
       description:
         "Concise 3-5 sentence executive summary capturing purpose, key outcomes, risks, and next steps.",
     },
+    meetingObjective: {
+      type: Type.STRING,
+      description: "Primary objective of the meeting in 1 concise sentence.",
+    },
     followUpReport: {
       type: Type.STRING,
       description:
-        "Concise, shareable meeting follow-up report formatted cleanly in Markdown with sections for Summary, Key Decisions, Action Items, Blockers, and Open Questions.",
+        "Concise, shareable meeting follow-up report formatted cleanly in Markdown with sections for Summary, Key Decisions, Action Items, Blockers, Follow-Ups, and Open Questions.",
     },
     discussionPoints: {
       type: Type.ARRAY,
@@ -278,12 +381,14 @@ export const GEMINI_MEETING_ANALYSIS_SCHEMA: Schema = {
         properties: {
           decision: { type: Type.STRING },
           rationale: { type: Type.STRING },
+          status: { type: Type.STRING, enum: ["finalized", "pending_approval"] },
           ownerIfMentioned: { type: Type.STRING, nullable: true },
           supportingContext: { type: Type.STRING },
         },
         required: [
           "decision",
           "rationale",
+          "status",
           "ownerIfMentioned",
           "supportingContext",
         ],
@@ -324,8 +429,54 @@ export const GEMINI_MEETING_ANALYSIS_SCHEMA: Schema = {
     suggestedActions: {
       type: Type.ARRAY,
       description:
-        "Implied or unconfirmed follow-up actions, unassigned tasks, or tentative ideas that require human confirmation before committing.",
+        "Strongly inferred, implied, unconfirmed, or unassigned action items requiring human confirmation.",
       items: geminiExtractedTaskSchema,
+    },
+    followUps: {
+      type: Type.ARRAY,
+      description:
+        "Promises made, future discussions, and expected deliverables discussed in the meeting.",
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          item: { type: Type.STRING },
+          ownerIfMentioned: { type: Type.STRING, nullable: true },
+          expectedDeliverable: { type: Type.STRING },
+          dueDateIfMentioned: { type: Type.STRING, nullable: true },
+          supportingContext: { type: Type.STRING },
+        },
+        required: [
+          "item",
+          "ownerIfMentioned",
+          "expectedDeliverable",
+          "dueDateIfMentioned",
+          "supportingContext",
+        ],
+      },
+    },
+    commitments: {
+      type: Type.ARRAY,
+      description:
+        "Explicit personal commitments/promises made by the current user or named speakers (e.g. 'I will finish this tomorrow', 'I'll coordinate with Chandan'). NEVER include hypothetical statements, 'maybe', or suggestions.",
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          commitment: { type: Type.STRING },
+          owner: { type: Type.STRING },
+          expectedDeadline: { type: Type.STRING, nullable: true },
+          expectedDeadlineRaw: { type: Type.STRING, nullable: true },
+          supportingContext: { type: Type.STRING },
+          relatedTaskTitle: { type: Type.STRING, nullable: true },
+        },
+        required: [
+          "commitment",
+          "owner",
+          "expectedDeadline",
+          "expectedDeadlineRaw",
+          "supportingContext",
+          "relatedTaskTitle",
+        ],
+      },
     },
     unresolvedQuestions: {
       type: Type.ARRAY,
@@ -342,6 +493,7 @@ export const GEMINI_MEETING_ANALYSIS_SCHEMA: Schema = {
   },
   required: [
     "executiveSummary",
+    "meetingObjective",
     "followUpReport",
     "discussionPoints",
     "decisions",
@@ -349,6 +501,32 @@ export const GEMINI_MEETING_ANALYSIS_SCHEMA: Schema = {
     "myActionItems",
     "otherActionItems",
     "suggestedActions",
+    "followUps",
+    "commitments",
     "unresolvedQuestions",
   ],
+};
+
+export const GEMINI_WEEKLY_REVIEW_SCHEMA: Schema = {
+  type: Type.OBJECT,
+  properties: {
+    summary: {
+      type: Type.STRING,
+      description:
+        "2-3 sentence grounded weekly execution summary referencing only the provided statistics.",
+    },
+    observations: {
+      type: Type.ARRAY,
+      items: { type: Type.STRING },
+      description:
+        "3-4 factual observations strictly supported by the provided weekly metrics. Never make unsupported productivity judgments.",
+    },
+    suggestedImprovements: {
+      type: Type.ARRAY,
+      items: { type: Type.STRING },
+      description:
+        "2-3 concrete, actionable suggestions grounded in the observed carry-forward, overdue, or commitment metrics.",
+    },
+  },
+  required: ["summary", "observations", "suggestedImprovements"],
 };

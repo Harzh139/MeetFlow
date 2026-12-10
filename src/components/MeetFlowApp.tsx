@@ -2,28 +2,49 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import {
+  BarChart3,
+  Brain,
   CheckCircle2,
   Cpu,
   Database,
+  Handshake,
   History,
   LayoutDashboard,
+  Link2,
   Loader2,
   RefreshCw,
+  Settings,
   Sparkles,
   User,
   X,
 } from "lucide-react";
 import type {
+  CommitmentRecord,
+  CommitmentStatus,
   MeetingRecord,
   SystemStatus,
+  TaskPriority,
   TaskRecord,
+  UserSettings,
 } from "@/types/meetflow";
 import { DashboardView } from "@/components/DashboardView";
 import { AnalyzeMeetingView } from "@/components/AnalyzeMeetingView";
 import { MeetingHistoryView } from "@/components/MeetingHistoryView";
 import { RolloverView } from "@/components/RolloverView";
+import { MeetingMemoryView } from "@/components/MeetingMemoryView";
+import { CommitmentsView } from "@/components/CommitmentsView";
+import { WeeklyInsightsView } from "@/components/WeeklyInsightsView";
+import { SettingsView } from "@/components/SettingsView";
 
-type ActiveTab = "dashboard" | "analyze" | "history" | "rollover";
+type ActiveTab =
+  | "dashboard"
+  | "analyze"
+  | "history"
+  | "memory"
+  | "commitments"
+  | "rollover"
+  | "insights"
+  | "settings";
 
 interface ToastMessage {
   id: number;
@@ -31,22 +52,43 @@ interface ToastMessage {
   tone: "success" | "info" | "error";
 }
 
+const DEFAULT_SETTINGS: UserSettings = {
+  userIdentity: "Harsh",
+  timezone: "Asia/Kolkata",
+  dailyRolloverTime: "09:00",
+  autoRolloverEnabled: true,
+  syncEnabled: false,
+  syncIntervalMinutes: 15,
+  primaryModel: "gemini-3.8-flash",
+  fallbackModel: "gemini-3.7-flash",
+  notifications: {
+    overdueAlerts: true,
+    commitmentReminders: true,
+    syncNotifications: true,
+    rolloverSummary: true,
+  },
+  updatedAt: new Date().toISOString(),
+};
+
 export function MeetFlowApp() {
   const [activeTab, setActiveTab] = useState<ActiveTab>("dashboard");
   const [tasks, setTasks] = useState<TaskRecord[]>([]);
   const [meetings, setMeetings] = useState<MeetingRecord[]>([]);
+  const [commitments, setCommitments] = useState<CommitmentRecord[]>([]);
+  const [settings, setSettings] = useState<UserSettings>(DEFAULT_SETTINGS);
   const [selectedMeetingId, setSelectedMeetingId] = useState<string | null>(
     null
   );
   const [systemStatus, setSystemStatus] = useState<SystemStatus>({
-    configuredModel: "gemini-4-hydrogen",
-    fallbackModel: "gemini-3.8-flash",
+    configuredModel: "gemini-3.8-flash",
+    fallbackModel: "gemini-3.7-flash",
     hasGeminiApiKey: false,
     mockModeEnabled: true,
     storageBackend: "local-json",
     today: new Date().toISOString().slice(0, 10),
+    timezone: "Asia/Kolkata",
+    wisprConnected: false,
   });
-  const [userIdentity, setUserIdentity] = useState("Harsh");
   const [loading, setLoading] = useState(true);
   const [rollingOver, setRollingOver] = useState(false);
   const [toast, setToast] = useState<ToastMessage | null>(null);
@@ -57,44 +99,124 @@ export function MeetFlowApp() {
       setToast({ id, text, tone });
       window.setTimeout(() => {
         setToast((current) => (current?.id === id ? null : current));
-      }, 4500);
+      }, 4800);
     },
     []
   );
 
-  const fetchAllData = useCallback(async () => {
-    try {
-      const [statusRes, tasksRes, meetingsRes] = await Promise.all([
-        fetch("/api/status", { cache: "no-store" }),
-        fetch("/api/tasks", { cache: "no-store" }),
-        fetch("/api/meetings", { cache: "no-store" }),
-      ]);
+  const fetchAllData = useCallback(
+    async (runAutoRollover = false) => {
+      try {
+        const [statusRes, tasksRes, meetingsRes, commitmentsRes, settingsRes] =
+          await Promise.all([
+            fetch("/api/status", { cache: "no-store" }),
+            fetch(
+              runAutoRollover ? "/api/tasks?autoRollover=true" : "/api/tasks",
+              { cache: "no-store" }
+            ),
+            fetch("/api/meetings", { cache: "no-store" }),
+            fetch("/api/commitments", { cache: "no-store" }),
+            fetch("/api/settings", { cache: "no-store" }),
+          ]);
 
-      if (statusRes.ok) {
-        const statusData = (await statusRes.json()) as SystemStatus;
-        setSystemStatus(statusData);
+        if (statusRes.ok) {
+          setSystemStatus((await statusRes.json()) as SystemStatus);
+        }
+        if (tasksRes.ok) {
+          const tasksData = await tasksRes.json();
+          setTasks(tasksData.tasks ?? []);
+          if (runAutoRollover && tasksData.rolledCount > 0) {
+            showToast(
+              `Auto-rolled ${tasksData.rolledCount} unfinished task${tasksData.rolledCount === 1 ? "" : "s"} to ${tasksData.today}. Explicit deadlines preserved.`,
+              "info"
+            );
+          }
+        }
+        if (meetingsRes.ok) {
+          const meetingsData = await meetingsRes.json();
+          setMeetings(meetingsData.meetings ?? []);
+        }
+        if (commitmentsRes.ok) {
+          const commitmentsData = await commitmentsRes.json();
+          setCommitments(commitmentsData.commitments ?? []);
+        }
+        if (settingsRes.ok) {
+          const settingsData = await settingsRes.json();
+          if (settingsData.settings) {
+            setSettings(settingsData.settings as UserSettings);
+          }
+        }
+      } catch (err) {
+        showToast(
+          err instanceof Error ? err.message : "Failed to load workspace data",
+          "error"
+        );
+      } finally {
+        setLoading(false);
       }
-      if (tasksRes.ok) {
-        const tasksData = await tasksRes.json();
-        setTasks(tasksData.tasks ?? []);
-      }
-      if (meetingsRes.ok) {
-        const meetingsData = await meetingsRes.json();
-        setMeetings(meetingsData.meetings ?? []);
-      }
-    } catch (err) {
-      showToast(
-        err instanceof Error ? err.message : "Failed to load workspace data",
-        "error"
-      );
-    } finally {
-      setLoading(false);
-    }
-  }, [showToast]);
+    },
+    [showToast]
+  );
 
   useEffect(() => {
-    fetchAllData();
-  }, [fetchAllData]);
+    // Handle Wispr Flow OAuth redirect query params
+    if (typeof window !== "undefined") {
+      const params = new URLSearchParams(window.location.search);
+      const tabParam = params.get("tab") as ActiveTab | null;
+      if (tabParam) {
+        setActiveTab(tabParam);
+      }
+      if (params.get("wispr_connected") === "1") {
+        showToast("Wispr Flow connected successfully!", "success");
+        window.history.replaceState({}, "", "/");
+      } else if (params.get("wispr_error")) {
+        showToast(
+          `Wispr Flow authorization failed: ${params.get("wispr_error")}`,
+          "error"
+        );
+        window.history.replaceState({}, "", "/");
+      }
+    }
+    fetchAllData(true);
+  }, [fetchAllData, showToast]);
+
+  // Opt-in scheduled polling for Wispr Flow when enabled and connected
+  useEffect(() => {
+    if (!settings.syncEnabled || !systemStatus.wisprConnected) return;
+    const intervalMs = Math.max(5, settings.syncIntervalMinutes) * 60 * 1000;
+    const timer = window.setInterval(async () => {
+      try {
+        const res = await fetch("/api/sync", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ useDemo: false }),
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (data.syncRecord?.meetingsProcessed > 0) {
+            await fetchAllData(false);
+            if (settings.notifications.syncNotifications) {
+              showToast(
+                `Synced ${data.syncRecord.meetingsProcessed} new Wispr Flow meeting(s).`,
+                "info"
+              );
+            }
+          }
+        }
+      } catch {
+        // Silent background poll retry
+      }
+    }, intervalMs);
+
+    return () => window.clearInterval(timer);
+  }, [
+    settings.syncEnabled,
+    settings.syncIntervalMinutes,
+    settings.notifications.syncNotifications,
+    systemStatus.wisprConnected,
+    fetchAllData,
+    showToast,
+  ]);
 
   async function handleRunRollover(targetDate?: string) {
     setRollingOver(true);
@@ -102,7 +224,11 @@ export function MeetFlowApp() {
       const res = await fetch("/api/tasks/rollover", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(targetDate ? { targetDate } : {}),
+        body: JSON.stringify(
+          targetDate
+            ? { targetDate, ensureWorkingDayTarget: false }
+            : { ensureWorkingDayTarget: true }
+        ),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -130,6 +256,45 @@ export function MeetFlowApp() {
     } finally {
       setRollingOver(false);
     }
+  }
+
+  async function handleCreateTask(payload: {
+    title: string;
+    description: string;
+    assignedPerson: string | null;
+    priority: TaskPriority;
+    scheduledDate: string;
+    explicitDeadline: string | null;
+    notes?: string;
+    disableRollover?: boolean;
+    fixedDate?: boolean;
+  }) {
+    const res = await fetch("/api/tasks", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        ...payload,
+        category:
+          payload.assignedPerson?.toLowerCase() ===
+          settings.userIdentity.toLowerCase()
+            ? "mine"
+            : "other",
+        assignmentType: payload.assignedPerson ? "explicit" : "unassigned",
+        assignmentConfidence: payload.assignedPerson ? "high" : "low",
+        explicitDeadlineRaw: payload.explicitDeadline,
+        sourceMeeting: "Manual Task",
+        supportingContext: "Created manually in dashboard",
+        status: "pending",
+        confirmed: true,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      showToast(data.error || "Failed to create task", "error");
+      return;
+    }
+    setTasks((prev) => [data.task, ...prev]);
+    showToast("Task created", "success");
   }
 
   async function handleUpdateTask(
@@ -173,12 +338,79 @@ export function MeetFlowApp() {
     showToast("Meeting deleted from history", "info");
   }
 
+  async function handleCreateCommitment(payload: {
+    commitment: string;
+    owner: string;
+    meetingDate: string;
+    expectedDeadline: string | null;
+    supportingContext: string;
+  }) {
+    const res = await fetch("/api/commitments", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      showToast(data.error || "Failed to create commitment", "error");
+      return;
+    }
+    setCommitments((prev) => [data.commitment, ...prev]);
+    showToast("Commitment logged", "success");
+  }
+
+  async function handleUpdateCommitment(
+    id: string,
+    patch: { status?: CommitmentStatus }
+  ) {
+    const res = await fetch(`/api/commitments/${id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(patch),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      showToast(data.error || "Failed to update commitment", "error");
+      return;
+    }
+    setCommitments((prev) =>
+      prev.map((c) => (c.id === id ? data.commitment : c))
+    );
+    showToast("Commitment updated", "success");
+  }
+
+  async function handleDeleteCommitment(id: string) {
+    const res = await fetch(`/api/commitments/${id}`, { method: "DELETE" });
+    if (!res.ok) {
+      showToast("Failed to delete commitment", "error");
+      return;
+    }
+    setCommitments((prev) => prev.filter((c) => c.id !== id));
+    showToast("Commitment removed", "info");
+  }
+
+  async function handleSaveSettings(patch: Partial<UserSettings>) {
+    const res = await fetch("/api/settings", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(patch),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      showToast(data.error || "Failed to save settings", "error");
+      return;
+    }
+    setSettings(data.settings as UserSettings);
+    await fetchAllData(false);
+    showToast("Settings saved", "success");
+  }
+
   async function handleMeetingSaved(result: {
     meetingId: string;
     savedCount: number;
     skippedDuplicatesCount: number;
   }) {
-    await fetchAllData();
+    await fetchAllData(false);
     setSelectedMeetingId(result.meetingId);
     setActiveTab("dashboard");
     const dupNote =
@@ -190,6 +422,10 @@ export function MeetFlowApp() {
       "success"
     );
   }
+
+  const openCommitmentsCount = commitments.filter(
+    (c) => c.status === "open" || c.status === "at_risk"
+  ).length;
 
   const navItems: Array<{
     id: ActiveTab;
@@ -215,12 +451,37 @@ export function MeetFlowApp() {
       badge: meetings.length,
     },
     {
+      id: "memory",
+      label: "Meeting Memory",
+      icon: Brain,
+    },
+    {
+      id: "commitments",
+      label: "Commitments",
+      icon: Handshake,
+      badge: openCommitmentsCount,
+    },
+    {
       id: "rollover",
       label: "Daily Rollover",
       icon: RefreshCw,
       badge: tasks.filter(
-        (t) => t.status !== "completed" && t.scheduledDate < systemStatus.today
+        (t) =>
+          t.status !== "completed" &&
+          !t.disableRollover &&
+          !t.fixedDate &&
+          t.scheduledDate < systemStatus.today
       ).length,
+    },
+    {
+      id: "insights",
+      label: "Weekly Insights",
+      icon: BarChart3,
+    },
+    {
+      id: "settings",
+      label: "Settings",
+      icon: Settings,
     },
   ];
 
@@ -228,7 +489,7 @@ export function MeetFlowApp() {
     <div className="flex min-h-screen flex-col bg-slate-50 lg:flex-row">
       {/* Sidebar */}
       <aside className="flex w-full flex-col justify-between border-b border-slate-200 bg-white lg:sticky lg:top-0 lg:h-screen lg:w-64 lg:shrink-0 lg:border-b-0 lg:border-r">
-        <div>
+        <div className="overflow-y-auto">
           {/* Brand Header */}
           <div className="flex items-center gap-2.5 border-b border-slate-100 px-5 py-4">
             <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-600 text-white shadow-sm">
@@ -239,7 +500,7 @@ export function MeetFlowApp() {
                 MeetFlow
               </div>
               <div className="text-[11px] font-medium text-slate-500">
-                Meeting-to-Action AI
+                Meeting Intelligence AI
               </div>
             </div>
           </div>
@@ -254,7 +515,7 @@ export function MeetFlowApp() {
                   key={item.id}
                   type="button"
                   onClick={() => setActiveTab(item.id)}
-                  className={`flex shrink-0 items-center justify-between gap-2.5 rounded-xl px-3 py-2.5 text-sm font-medium transition ${
+                  className={`flex shrink-0 items-center justify-between gap-2.5 rounded-xl px-3 py-2 text-sm font-medium transition ${
                     active
                       ? "bg-indigo-50 text-indigo-700"
                       : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
@@ -284,8 +545,8 @@ export function MeetFlowApp() {
         </div>
 
         {/* Bottom Identity & Model Status */}
-        <div className="hidden space-y-3 border-t border-slate-100 p-4 lg:block">
-          <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+        <div className="hidden space-y-2.5 border-t border-slate-100 p-4 lg:block">
+          <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-2.5">
             <label
               htmlFor="sidebar-identity"
               className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-500"
@@ -296,9 +557,14 @@ export function MeetFlowApp() {
             <input
               id="sidebar-identity"
               type="text"
-              value={userIdentity}
-              onChange={(e) => setUserIdentity(e.target.value)}
-              className="mt-1.5 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-900 focus:border-indigo-500 focus:outline-none"
+              value={settings.userIdentity}
+              onChange={(e) =>
+                setSettings((prev) => ({
+                  ...prev,
+                  userIdentity: e.target.value,
+                }))
+              }
+              className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-900 focus:border-indigo-500 focus:outline-none"
             />
           </div>
 
@@ -320,6 +586,21 @@ export function MeetFlowApp() {
                 </span>
               </div>
             )}
+            <div className="flex items-center justify-between">
+              <span className="inline-flex items-center gap-1.5 text-slate-500">
+                <Link2 className="h-3.5 w-3.5 text-slate-400" />
+                Wispr MCP
+              </span>
+              <span
+                className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                  systemStatus.wisprConnected
+                    ? "bg-emerald-100 text-emerald-800"
+                    : "bg-slate-100 text-slate-600"
+                }`}
+              >
+                {systemStatus.wisprConnected ? "Connected" : "Offline"}
+              </span>
+            </div>
             <div className="flex items-center justify-between">
               <span className="text-slate-500">AI Mode</span>
               <span
@@ -363,9 +644,11 @@ export function MeetFlowApp() {
                 <DashboardView
                   tasks={tasks}
                   today={systemStatus.today}
+                  userIdentity={settings.userIdentity}
                   meetingsCount={meetings.length}
                   rollingOver={rollingOver}
                   onRunRollover={() => handleRunRollover()}
+                  onCreateTask={handleCreateTask}
                   onUpdateTask={handleUpdateTask}
                   onDeleteTask={handleDeleteTask}
                   onOpenAnalyze={() => setActiveTab("analyze")}
@@ -380,8 +663,10 @@ export function MeetFlowApp() {
                 <AnalyzeMeetingView
                   existingTasks={tasks}
                   systemStatus={systemStatus}
-                  userIdentity={userIdentity}
-                  onUserIdentityChange={setUserIdentity}
+                  userIdentity={settings.userIdentity}
+                  onUserIdentityChange={(name) =>
+                    setSettings((prev) => ({ ...prev, userIdentity: name }))
+                  }
                   onSaved={handleMeetingSaved}
                 />
               )}
@@ -403,6 +688,31 @@ export function MeetFlowApp() {
                 />
               )}
 
+              {activeTab === "memory" && (
+                <MeetingMemoryView
+                  meetingsCount={meetings.length}
+                  onOpenMeeting={(meetingId) => {
+                    setSelectedMeetingId(meetingId);
+                    setActiveTab("history");
+                  }}
+                />
+              )}
+
+              {activeTab === "commitments" && (
+                <CommitmentsView
+                  commitments={commitments}
+                  today={systemStatus.today}
+                  userIdentity={settings.userIdentity}
+                  onCreateCommitment={handleCreateCommitment}
+                  onUpdateCommitment={handleUpdateCommitment}
+                  onDeleteCommitment={handleDeleteCommitment}
+                  onOpenMeeting={(meetingId) => {
+                    setSelectedMeetingId(meetingId);
+                    setActiveTab("history");
+                  }}
+                />
+              )}
+
               {activeTab === "rollover" && (
                 <RolloverView
                   tasks={tasks}
@@ -412,6 +722,17 @@ export function MeetFlowApp() {
                   onMarkComplete={(taskId) =>
                     handleUpdateTask(taskId, { status: "completed" })
                   }
+                />
+              )}
+
+              {activeTab === "insights" && <WeeklyInsightsView />}
+
+              {activeTab === "settings" && (
+                <SettingsView
+                  settings={settings}
+                  onSaveSettings={handleSaveSettings}
+                  onSyncCompleted={() => fetchAllData(false)}
+                  onToast={showToast}
                 />
               )}
             </>

@@ -68,13 +68,13 @@ describe("MeetFlow AI Configuration & Schema Validation", () => {
     else process.env.GEMINI_API_KEY = originalKey;
   });
 
-  it("defaults GEMINI_MODEL to gemini-4-hydrogen and GEMINI_FALLBACK_MODEL to gemini-3.8-flash", () => {
+  it("defaults GEMINI_MODEL to gemini-3.8-flash and GEMINI_FALLBACK_MODEL to gemini-3.7-flash", () => {
     delete process.env.GEMINI_MODEL;
     delete process.env.GEMINI_FALLBACK_MODEL;
-    expect(DEFAULT_GEMINI_MODEL).toBe("gemini-4-hydrogen");
-    expect(DEFAULT_GEMINI_FALLBACK_MODEL).toBe("gemini-3.8-flash");
-    expect(getConfiguredGeminiModel()).toBe("gemini-4-hydrogen");
-    expect(getConfiguredFallbackModel()).toBe("gemini-3.8-flash");
+    expect(DEFAULT_GEMINI_MODEL).toBe("gemini-3.8-flash");
+    expect(DEFAULT_GEMINI_FALLBACK_MODEL).toBe("gemini-3.7-flash");
+    expect(getConfiguredGeminiModel()).toBe("gemini-3.8-flash");
+    expect(getConfiguredFallbackModel()).toBe("gemini-3.7-flash");
   });
 
   it("respects GEMINI_MODEL and GEMINI_FALLBACK_MODEL environment overrides", () => {
@@ -106,7 +106,7 @@ Elena: Do we have EU Legal sign-off yet?`,
     });
 
     expect(response.isMock).toBe(true);
-    expect(response.configuredModel).toBe("gemini-4-hydrogen");
+    expect(response.configuredModel).toBe("gemini-3.8-flash");
     expect(response.analysis.decisions.length).toBeGreaterThanOrEqual(1);
     expect(response.analysis.blockers.length).toBeGreaterThanOrEqual(1);
     expect(response.analysis.unresolvedQuestions.length).toBe(1);

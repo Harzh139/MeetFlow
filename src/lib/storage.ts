@@ -3,21 +3,63 @@ import path from "path";
 import crypto from "crypto";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import type {
+  CommitmentRecord,
   MeetingRecord,
   RolloverEvent,
+  SyncHistoryRecord,
+  TaskHistoryEvent,
   TaskRecord,
+  UserSettings,
 } from "@/types/meetflow";
 import { computeTaskFingerprint, findDuplicateTask } from "@/lib/dedup";
-import { applyDailyRollover, getTodayDateString } from "@/lib/rollover";
+import {
+  applyDailyRollover,
+  DEFAULT_TIMEZONE,
+  getTodayDateString,
+} from "@/lib/rollover";
 import { createInitialSeedData } from "@/lib/sample-data";
+import {
+  getConfiguredFallbackModel,
+  getConfiguredGeminiModel,
+} from "@/lib/gemini";
+import type {
+  WisprOAuthPendingState,
+  WisprStoredTokens,
+} from "@/lib/wispr-mcp";
 
 interface LocalDatabase {
   meetings: MeetingRecord[];
   tasks: TaskRecord[];
+  commitments: CommitmentRecord[];
+  taskHistory: TaskHistoryEvent[];
+  syncHistory: SyncHistoryRecord[];
+  userSettings: UserSettings;
+  wisprTokens: WisprStoredTokens | null;
+  wisprPendingStates: WisprOAuthPendingState[];
 }
 
 const DATA_DIR = path.join(process.cwd(), ".data");
 const DB_FILE = path.join(DATA_DIR, "meetflow-db.json");
+
+export function createDefaultSettings(): UserSettings {
+  return {
+    userIdentity: "Harsh",
+    timezone: DEFAULT_TIMEZONE,
+    dailyRolloverTime: "09:00",
+    autoRolloverEnabled: true,
+    syncEnabled: false,
+    syncIntervalMinutes: 15,
+    primaryModel: getConfiguredGeminiModel(),
+    fallbackModel: getConfiguredFallbackModel() ?? "",
+    notifications: {
+      overdueAlerts: true,
+      commitmentReminders: true,
+      syncNotifications: true,
+      rolloverSummary: true,
+    },
+    updatedAt: new Date().toISOString(),
+  };
+}
 
 function getSupabaseClient(): SupabaseClient | null {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim();
@@ -43,25 +85,68 @@ function normalizeStoredTask(task: TaskRecord): TaskRecord {
     involvedPeople: Array.isArray(task.involvedPeople)
       ? task.involvedPeople
       : [],
+    notes: typeof task.notes === "string" ? task.notes : "",
+    disableRollover: Boolean(task.disableRollover ?? false),
+    fixedDate: Boolean(task.fixedDate ?? false),
+  };
+}
+
+function normalizeStoredMeeting(meeting: MeetingRecord): MeetingRecord {
+  return {
+    ...meeting,
+    sourceProvider: meeting.sourceProvider ?? "manual",
+    processingStatus: meeting.processingStatus ?? "processed",
+    externalMeetingId: meeting.externalMeetingId ?? null,
+    meetingEndedAt: meeting.meetingEndedAt ?? null,
   };
 }
 
 async function readLocalDb(): Promise<LocalDatabase> {
   try {
     const raw = await fs.readFile(DB_FILE, "utf-8");
-    const parsed = JSON.parse(raw) as LocalDatabase;
+    const parsed = JSON.parse(raw) as Partial<LocalDatabase>;
+    const defaults = createDefaultSettings();
     return {
-      meetings: Array.isArray(parsed.meetings) ? parsed.meetings : [],
+      meetings: Array.isArray(parsed.meetings)
+        ? parsed.meetings.map(normalizeStoredMeeting)
+        : [],
       tasks: Array.isArray(parsed.tasks)
         ? parsed.tasks.map(normalizeStoredTask)
+        : [],
+      commitments: Array.isArray(parsed.commitments) ? parsed.commitments : [],
+      taskHistory: Array.isArray(parsed.taskHistory) ? parsed.taskHistory : [],
+      syncHistory: Array.isArray(parsed.syncHistory) ? parsed.syncHistory : [],
+      userSettings: parsed.userSettings
+        ? {
+            ...defaults,
+            ...parsed.userSettings,
+            notifications: {
+              ...defaults.notifications,
+              ...(parsed.userSettings.notifications ?? {}),
+            },
+          }
+        : defaults,
+      wisprTokens: parsed.wisprTokens ?? null,
+      wisprPendingStates: Array.isArray(parsed.wisprPendingStates)
+        ? parsed.wisprPendingStates
         : [],
     };
   } catch (err: unknown) {
     const code = (err as NodeJS.ErrnoException)?.code;
     if (code === "ENOENT") {
       const seed = createInitialSeedData();
-      await writeLocalDb(seed);
-      return seed;
+      const initial: LocalDatabase = {
+        meetings: seed.meetings.map(normalizeStoredMeeting),
+        tasks: seed.tasks.map(normalizeStoredTask),
+        commitments: [],
+        taskHistory: [],
+        syncHistory: [],
+        userSettings: createDefaultSettings(),
+        wisprTokens: null,
+        wisprPendingStates: [],
+      };
+      await writeLocalDb(initial);
+      return initial;
     }
     throw err;
   }
@@ -74,7 +159,10 @@ async function writeLocalDb(db: LocalDatabase): Promise<void> {
   await fs.rename(tempFile, DB_FILE);
 }
 
-// Supabase row mappers
+// ---------------------------------------------------------------------------
+// Supabase Row Mappers
+// ---------------------------------------------------------------------------
+
 function mapSupabaseTaskRow(row: Record<string, unknown>): TaskRecord {
   return {
     id: String(row.id),
@@ -103,6 +191,9 @@ function mapSupabaseTaskRow(row: Record<string, unknown>): TaskRecord {
       : null,
     sourceMeeting: String(row.source_meeting),
     supportingContext: String(row.supporting_context),
+    notes: typeof row.notes === "string" ? row.notes : "",
+    disableRollover: Boolean(row.disable_rollover ?? false),
+    fixedDate: Boolean(row.fixed_date ?? false),
     status: row.status as TaskRecord["status"],
     carryForwardCount: Number(row.carry_forward_count ?? 0),
     rolloverHistory: Array.isArray(row.rollover_history)
@@ -133,6 +224,9 @@ function mapTaskToSupabaseRow(task: TaskRecord): Record<string, unknown> {
     source_meeting_id: task.sourceMeetingId,
     source_meeting: task.sourceMeeting,
     supporting_context: task.supportingContext,
+    notes: task.notes ?? "",
+    disable_rollover: Boolean(task.disableRollover),
+    fixed_date: Boolean(task.fixedDate),
     status: task.status,
     carry_forward_count: task.carryForwardCount,
     rollover_history: task.rolloverHistory,
@@ -157,9 +251,61 @@ function mapSupabaseMeetingRow(row: Record<string, unknown>): MeetingRecord {
     analysis: row.analysis as MeetingRecord["analysis"],
     modelUsed: String(row.model_used),
     isMock: Boolean(row.is_mock),
+    externalMeetingId: row.external_meeting_id
+      ? String(row.external_meeting_id)
+      : null,
+    sourceProvider:
+      (row.source_provider as MeetingRecord["sourceProvider"]) ?? "manual",
+    processingStatus:
+      (row.processing_status as MeetingRecord["processingStatus"]) ?? "processed",
+    meetingEndedAt: row.meeting_ended_at ? String(row.meeting_ended_at) : null,
     createdAt: String(row.created_at),
   };
 }
+
+function mapSupabaseCommitmentRow(row: Record<string, unknown>): CommitmentRecord {
+  return {
+    id: String(row.id),
+    commitment: String(row.commitment),
+    owner: String(row.owner),
+    sourceMeetingId: row.source_meeting_id ? String(row.source_meeting_id) : null,
+    sourceMeeting: String(row.source_meeting),
+    meetingDate: String(row.meeting_date),
+    expectedDeadline: row.expected_deadline ? String(row.expected_deadline) : null,
+    expectedDeadlineRaw: row.expected_deadline_raw
+      ? String(row.expected_deadline_raw)
+      : null,
+    status: row.status as CommitmentRecord["status"],
+    relatedTaskId: row.related_task_id ? String(row.related_task_id) : null,
+    supportingContext: String(row.supporting_context),
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+    completedAt: row.completed_at ? String(row.completed_at) : null,
+  };
+}
+
+function mapCommitmentToSupabaseRow(c: CommitmentRecord): Record<string, unknown> {
+  return {
+    id: c.id,
+    commitment: c.commitment,
+    owner: c.owner,
+    source_meeting_id: c.sourceMeetingId,
+    source_meeting: c.sourceMeeting,
+    meeting_date: c.meetingDate,
+    expected_deadline: c.expectedDeadline,
+    expected_deadline_raw: c.expectedDeadlineRaw,
+    status: c.status,
+    related_task_id: c.relatedTaskId,
+    supporting_context: c.supportingContext,
+    created_at: c.createdAt,
+    updated_at: c.updatedAt,
+    completed_at: c.completedAt,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Meetings
+// ---------------------------------------------------------------------------
 
 export async function listMeetings(): Promise<MeetingRecord[]> {
   const supabase = getSupabaseClient();
@@ -196,6 +342,38 @@ export async function getMeetingById(id: string): Promise<MeetingRecord | null> 
   return db.meetings.find((m) => m.id === id) ?? null;
 }
 
+export async function findMeetingByExternalId(
+  externalMeetingId: string,
+  sourceProvider: "wispr_flow" | "manual" = "wispr_flow"
+): Promise<MeetingRecord | null> {
+  const supabase = getSupabaseClient();
+  if (supabase) {
+    const { data, error } = await supabase
+      .from("meetings")
+      .select("*")
+      .eq("external_meeting_id", externalMeetingId)
+      .eq("source_provider", sourceProvider)
+      .maybeSingle();
+    if (error) {
+      throw new Error(`Supabase findMeetingByExternalId failed: ${error.message}`);
+    }
+    return data ? mapSupabaseMeetingRow(data as Record<string, unknown>) : null;
+  }
+
+  const db = await readLocalDb();
+  return (
+    db.meetings.find(
+      (m) =>
+        m.externalMeetingId === externalMeetingId &&
+        (m.sourceProvider ?? "manual") === sourceProvider
+    ) ?? null
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Tasks
+// ---------------------------------------------------------------------------
+
 export async function listTasks(): Promise<TaskRecord[]> {
   const supabase = getSupabaseClient();
   if (supabase) {
@@ -228,6 +406,9 @@ export interface CreateTaskInput {
   sourceMeetingId: string | null;
   sourceMeeting: string;
   supportingContext: string;
+  notes?: string;
+  disableRollover?: boolean;
+  fixedDate?: boolean;
   status: TaskRecord["status"];
   confirmed: boolean;
   allowDuplicate?: boolean;
@@ -236,24 +417,36 @@ export interface CreateTaskInput {
 export async function saveMeetingWithTasks(params: {
   meeting: Omit<MeetingRecord, "id" | "createdAt">;
   tasks: Omit<CreateTaskInput, "sourceMeetingId">[];
+  pagesFetched?: number;
 }): Promise<{
   meeting: MeetingRecord;
   createdTasks: TaskRecord[];
-  skippedDuplicates: Array<{ title: string; existingTaskTitle: string; reason: string }>;
+  createdCommitments: CommitmentRecord[];
+  skippedDuplicates: Array<{
+    title: string;
+    existingTaskTitle: string;
+    reason: string;
+  }>;
 }> {
+  const settings = await getUserSettings();
   const nowIso = new Date().toISOString();
-  const today = getTodayDateString();
+  const today = getTodayDateString(new Date(), settings.timezone);
   const meetingId = crypto.randomUUID();
 
   const newMeeting: MeetingRecord = {
     ...params.meeting,
     id: meetingId,
+    sourceProvider: params.meeting.sourceProvider ?? "manual",
+    processingStatus: params.meeting.processingStatus ?? "processed",
+    externalMeetingId: params.meeting.externalMeetingId ?? null,
+    meetingEndedAt: params.meeting.meetingEndedAt ?? null,
     createdAt: nowIso,
   };
 
   const existingTasks = await listTasks();
   const workingSet = [...existingTasks];
   const createdTasks: TaskRecord[] = [];
+  const historyEvents: TaskHistoryEvent[] = [];
   const skippedDuplicates: Array<{
     title: string;
     existingTaskTitle: string;
@@ -280,14 +473,14 @@ export async function saveMeetingWithTasks(params: {
       }
     }
 
+    const assignmentType =
+      input.assignmentType ?? (input.assignedPerson ? "explicit" : "unassigned");
     const newTask: TaskRecord = {
       id: crypto.randomUUID(),
       title: input.title,
       description: input.description,
       assignedPerson: input.assignedPerson,
-      assignmentType:
-        input.assignmentType ??
-        (input.assignedPerson ? "explicit" : "unassigned"),
+      assignmentType,
       involvedPeople: input.involvedPeople ?? [],
       category: input.category,
       assignmentConfidence: input.assignmentConfidence,
@@ -298,6 +491,9 @@ export async function saveMeetingWithTasks(params: {
       sourceMeetingId: meetingId,
       sourceMeeting: input.sourceMeeting || newMeeting.title,
       supportingContext: input.supportingContext,
+      notes: input.notes ?? "",
+      disableRollover: Boolean(input.disableRollover ?? false),
+      fixedDate: Boolean(input.fixedDate ?? false),
       status: input.status,
       carryForwardCount: 0,
       rolloverHistory: [],
@@ -310,6 +506,40 @@ export async function saveMeetingWithTasks(params: {
 
     createdTasks.push(newTask);
     workingSet.push(newTask);
+    historyEvents.push({
+      id: crypto.randomUUID(),
+      taskId: newTask.id,
+      eventType: "created",
+      toScheduledDate: newTask.scheduledDate,
+      details: `Created from meeting "${newMeeting.title}"`,
+      createdAt: nowIso,
+    });
+  }
+
+  // Create CommitmentRecords from extracted analysis.commitments
+  const createdCommitments: CommitmentRecord[] = [];
+  for (const rawCommitment of newMeeting.analysis.commitments ?? []) {
+    const matchedTask = createdTasks.find(
+      (t) =>
+        rawCommitment.relatedTaskTitle &&
+        t.title.toLowerCase().includes(rawCommitment.relatedTaskTitle.toLowerCase().slice(0, 24))
+    );
+    createdCommitments.push({
+      id: crypto.randomUUID(),
+      commitment: rawCommitment.commitment,
+      owner: rawCommitment.owner,
+      sourceMeetingId: meetingId,
+      sourceMeeting: newMeeting.title,
+      meetingDate: newMeeting.meetingDate,
+      expectedDeadline: rawCommitment.expectedDeadline,
+      expectedDeadlineRaw: rawCommitment.expectedDeadlineRaw,
+      status: "open",
+      relatedTaskId: matchedTask?.id ?? null,
+      supportingContext: rawCommitment.supportingContext,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      completedAt: null,
+    });
   }
 
   const supabase = getSupabaseClient();
@@ -324,10 +554,57 @@ export async function saveMeetingWithTasks(params: {
       analysis: newMeeting.analysis,
       model_used: newMeeting.modelUsed,
       is_mock: newMeeting.isMock,
+      external_meeting_id: newMeeting.externalMeetingId,
+      source_provider: newMeeting.sourceProvider,
+      processing_status: newMeeting.processingStatus,
+      meeting_ended_at: newMeeting.meetingEndedAt,
       created_at: newMeeting.createdAt,
     });
     if (meetingErr) {
       throw new Error(`Supabase insert meeting failed: ${meetingErr.message}`);
+    }
+
+    // Best-effort populate normalized tables (meeting_transcripts, meeting_summaries, meeting_decisions)
+    await supabase
+      .from("meeting_transcripts")
+      .insert({
+        meeting_id: newMeeting.id,
+        raw_transcript: newMeeting.transcript,
+        word_count: newMeeting.transcript.split(/\s+/).filter(Boolean).length,
+        pages_fetched: params.pagesFetched ?? 1,
+        source_provider: newMeeting.sourceProvider ?? "manual",
+      })
+      .then(() => {}, () => {});
+
+    await supabase
+      .from("meeting_summaries")
+      .insert({
+        meeting_id: newMeeting.id,
+        executive_summary: newMeeting.analysis.executiveSummary,
+        meeting_objective: newMeeting.analysis.meetingObjective ?? "",
+        follow_up_report: newMeeting.analysis.followUpReport,
+        discussion_points: newMeeting.analysis.discussionPoints,
+        blockers: newMeeting.analysis.blockers,
+        follow_ups: newMeeting.analysis.followUps ?? [],
+        unresolved_questions: newMeeting.analysis.unresolvedQuestions,
+        model_used: newMeeting.modelUsed,
+      })
+      .then(() => {}, () => {});
+
+    if (newMeeting.analysis.decisions.length > 0) {
+      await supabase
+        .from("meeting_decisions")
+        .insert(
+          newMeeting.analysis.decisions.map((d) => ({
+            meeting_id: newMeeting.id,
+            decision: d.decision,
+            rationale: d.rationale,
+            status: d.status ?? "finalized",
+            owner_if_mentioned: d.ownerIfMentioned,
+            supporting_context: d.supportingContext,
+          }))
+        )
+        .then(() => {}, () => {});
     }
 
     if (createdTasks.length > 0) {
@@ -337,21 +614,53 @@ export async function saveMeetingWithTasks(params: {
       if (taskErr) {
         throw new Error(`Supabase insert tasks failed: ${taskErr.message}`);
       }
+      await supabase
+        .from("task_history")
+        .insert(
+          historyEvents.map((e) => ({
+            id: e.id,
+            task_id: e.taskId,
+            event_type: e.eventType,
+            from_scheduled_date: e.fromScheduledDate ?? null,
+            to_scheduled_date: e.toScheduledDate ?? null,
+            details: e.details,
+            created_at: e.createdAt,
+          }))
+        )
+        .then(() => {}, () => {});
+    }
+
+    if (createdCommitments.length > 0) {
+      await supabase
+        .from("commitments")
+        .insert(createdCommitments.map(mapCommitmentToSupabaseRow))
+        .then(() => {}, () => {});
     }
   } else {
     const db = await readLocalDb();
     db.meetings.unshift(newMeeting);
     db.tasks.unshift(...createdTasks);
+    db.commitments.unshift(...createdCommitments);
+    db.taskHistory.unshift(...historyEvents);
     await writeLocalDb(db);
   }
 
-  return { meeting: newMeeting, createdTasks, skippedDuplicates };
+  return {
+    meeting: newMeeting,
+    createdTasks,
+    createdCommitments,
+    skippedDuplicates,
+  };
 }
 
 export async function createSingleTask(
   input: CreateTaskInput
-): Promise<{ task?: TaskRecord; duplicate?: { existingTaskTitle: string; reason: string } }> {
+): Promise<{
+  task?: TaskRecord;
+  duplicate?: { existingTaskTitle: string; reason: string };
+}> {
   const existingTasks = await listTasks();
+  const settings = await getUserSettings();
 
   if (!input.allowDuplicate) {
     const dup = findDuplicateTask(
@@ -379,18 +688,21 @@ export async function createSingleTask(
     description: input.description,
     assignedPerson: input.assignedPerson,
     assignmentType:
-      input.assignmentType ??
-      (input.assignedPerson ? "explicit" : "unassigned"),
+      input.assignmentType ?? (input.assignedPerson ? "explicit" : "unassigned"),
     involvedPeople: input.involvedPeople ?? [],
     category: input.category,
     assignmentConfidence: input.assignmentConfidence,
     priority: input.priority,
     explicitDeadline: input.explicitDeadline,
     explicitDeadlineRaw: input.explicitDeadlineRaw,
-    scheduledDate: input.scheduledDate || getTodayDateString(),
+    scheduledDate:
+      input.scheduledDate || getTodayDateString(new Date(), settings.timezone),
     sourceMeetingId: input.sourceMeetingId,
     sourceMeeting: input.sourceMeeting,
     supportingContext: input.supportingContext,
+    notes: input.notes ?? "",
+    disableRollover: Boolean(input.disableRollover ?? false),
+    fixedDate: Boolean(input.fixedDate ?? false),
     status: input.status,
     carryForwardCount: 0,
     rolloverHistory: [],
@@ -401,15 +713,36 @@ export async function createSingleTask(
     completedAt: input.status === "completed" ? nowIso : null,
   };
 
+  const historyEvent: TaskHistoryEvent = {
+    id: crypto.randomUUID(),
+    taskId: newTask.id,
+    eventType: "created",
+    toScheduledDate: newTask.scheduledDate,
+    details: `Task created (${newTask.sourceMeeting})`,
+    createdAt: nowIso,
+  };
+
   const supabase = getSupabaseClient();
   if (supabase) {
     const { error } = await supabase
       .from("tasks")
       .insert(mapTaskToSupabaseRow(newTask));
     if (error) throw new Error(`Supabase createTask failed: ${error.message}`);
+    await supabase
+      .from("task_history")
+      .insert({
+        id: historyEvent.id,
+        task_id: historyEvent.taskId,
+        event_type: historyEvent.eventType,
+        to_scheduled_date: historyEvent.toScheduledDate,
+        details: historyEvent.details,
+        created_at: historyEvent.createdAt,
+      })
+      .then(() => {}, () => {});
   } else {
     const db = await readLocalDb();
     db.tasks.unshift(newTask);
+    db.taskHistory.unshift(historyEvent);
     await writeLocalDb(db);
   }
 
@@ -432,6 +765,9 @@ export async function updateTaskById(
       | "explicitDeadline"
       | "explicitDeadlineRaw"
       | "scheduledDate"
+      | "notes"
+      | "disableRollover"
+      | "fixedDate"
       | "status"
       | "confirmed"
     >
@@ -440,16 +776,10 @@ export async function updateTaskById(
   const nowIso = new Date().toISOString();
   const supabase = getSupabaseClient();
 
-  if (supabase) {
-    const { data: existingRow, error: fetchErr } = await supabase
-      .from("tasks")
-      .select("*")
-      .eq("id", id)
-      .maybeSingle();
-    if (fetchErr) throw new Error(`Supabase fetch task failed: ${fetchErr.message}`);
-    if (!existingRow) return null;
-
-    const current = mapSupabaseTaskRow(existingRow as Record<string, unknown>);
+  const buildUpdated = (current: TaskRecord): {
+    updated: TaskRecord;
+    history: TaskHistoryEvent;
+  } => {
     const updated: TaskRecord = {
       ...current,
       ...patch,
@@ -468,11 +798,65 @@ export async function updateTaskById(
             : current.completedAt,
     };
 
+    const eventType: TaskHistoryEvent["eventType"] =
+      patch.status === "completed" && current.status !== "completed"
+        ? "completed"
+        : patch.status && patch.status !== "completed" && current.status === "completed"
+          ? "reopened"
+          : patch.confirmed === true && !current.confirmed
+            ? "confirmed"
+            : "updated";
+
+    const history: TaskHistoryEvent = {
+      id: crypto.randomUUID(),
+      taskId: id,
+      eventType,
+      fromScheduledDate:
+        patch.scheduledDate && patch.scheduledDate !== current.scheduledDate
+          ? current.scheduledDate
+          : null,
+      toScheduledDate:
+        patch.scheduledDate && patch.scheduledDate !== current.scheduledDate
+          ? patch.scheduledDate
+          : null,
+      details: `Task ${eventType}`,
+      createdAt: nowIso,
+    };
+
+    return { updated, history };
+  };
+
+  if (supabase) {
+    const { data: existingRow, error: fetchErr } = await supabase
+      .from("tasks")
+      .select("*")
+      .eq("id", id)
+      .maybeSingle();
+    if (fetchErr)
+      throw new Error(`Supabase fetch task failed: ${fetchErr.message}`);
+    if (!existingRow) return null;
+
+    const current = mapSupabaseTaskRow(existingRow as Record<string, unknown>);
+    const { updated, history } = buildUpdated(current);
+
     const { error: updateErr } = await supabase
       .from("tasks")
       .update(mapTaskToSupabaseRow(updated))
       .eq("id", id);
-    if (updateErr) throw new Error(`Supabase updateTask failed: ${updateErr.message}`);
+    if (updateErr)
+      throw new Error(`Supabase updateTask failed: ${updateErr.message}`);
+    await supabase
+      .from("task_history")
+      .insert({
+        id: history.id,
+        task_id: history.taskId,
+        event_type: history.eventType,
+        from_scheduled_date: history.fromScheduledDate,
+        to_scheduled_date: history.toScheduledDate,
+        details: history.details,
+        created_at: history.createdAt,
+      })
+      .then(() => {}, () => {});
     return updated;
   }
 
@@ -480,26 +864,9 @@ export async function updateTaskById(
   const index = db.tasks.findIndex((t) => t.id === id);
   if (index === -1) return null;
 
-  const current = db.tasks[index];
-  const updated: TaskRecord = {
-    ...current,
-    ...patch,
-    fingerprint: computeTaskFingerprint(
-      patch.title ?? current.title,
-      patch.assignedPerson !== undefined
-        ? patch.assignedPerson
-        : current.assignedPerson
-    ),
-    updatedAt: nowIso,
-    completedAt:
-      patch.status === "completed"
-        ? current.completedAt ?? nowIso
-        : patch.status
-          ? null
-          : current.completedAt,
-  };
-
+  const { updated, history } = buildUpdated(db.tasks[index]);
   db.tasks[index] = updated;
+  db.taskHistory.unshift(history);
   await writeLocalDb(db);
   return updated;
 }
@@ -537,17 +904,33 @@ export async function deleteMeetingById(id: string): Promise<boolean> {
 }
 
 export async function runPersistedDailyRollover(
-  targetDate: string = getTodayDateString()
+  targetDate?: string,
+  options?: { ensureWorkingDayTarget?: boolean }
 ): Promise<{
   rolledCount: number;
   rolledTaskIds: string[];
   targetDate: string;
   tasks: TaskRecord[];
 }> {
+  const settings = await getUserSettings();
+  const resolvedTarget =
+    targetDate || getTodayDateString(new Date(), settings.timezone);
+  const nowIso = new Date().toISOString();
   const tasks = await listTasks();
-  const result = applyDailyRollover(tasks, targetDate);
+  const prevById = new Map(tasks.map((t) => [t.id, t]));
+  const result = applyDailyRollover(tasks, resolvedTarget, nowIso, options);
 
   if (result.rolledTaskIds.length > 0) {
+    const historyEvents: TaskHistoryEvent[] = result.rolledTaskIds.map((id) => ({
+      id: crypto.randomUUID(),
+      taskId: id,
+      eventType: "rolled_over",
+      fromScheduledDate: prevById.get(id)?.scheduledDate ?? null,
+      toScheduledDate: result.targetDate,
+      details: `Rolled forward to ${result.targetDate} (explicit deadline preserved)`,
+      createdAt: nowIso,
+    }));
+
     const supabase = getSupabaseClient();
     if (supabase) {
       const rolledSet = new Set(result.rolledTaskIds);
@@ -561,9 +944,24 @@ export async function runPersistedDailyRollover(
           throw new Error(`Supabase rollover update failed: ${error.message}`);
         }
       }
+      await supabase
+        .from("task_history")
+        .insert(
+          historyEvents.map((e) => ({
+            id: e.id,
+            task_id: e.taskId,
+            event_type: e.eventType,
+            from_scheduled_date: e.fromScheduledDate,
+            to_scheduled_date: e.toScheduledDate,
+            details: e.details,
+            created_at: e.createdAt,
+          }))
+        )
+        .then(() => {}, () => {});
     } else {
       const db = await readLocalDb();
       db.tasks = result.updatedTasks;
+      db.taskHistory.unshift(...historyEvents);
       await writeLocalDb(db);
     }
   }
@@ -574,4 +972,400 @@ export async function runPersistedDailyRollover(
     targetDate: result.targetDate,
     tasks: result.updatedTasks,
   };
+}
+
+// ---------------------------------------------------------------------------
+// Commitments
+// ---------------------------------------------------------------------------
+
+export async function listCommitments(): Promise<CommitmentRecord[]> {
+  const supabase = getSupabaseClient();
+  if (supabase) {
+    const { data, error } = await supabase
+      .from("commitments")
+      .select("*")
+      .order("created_at", { ascending: false });
+    if (error) {
+      throw new Error(`Supabase listCommitments failed: ${error.message}`);
+    }
+    return (data ?? []).map((row) =>
+      mapSupabaseCommitmentRow(row as Record<string, unknown>)
+    );
+  }
+
+  const db = await readLocalDb();
+  return [...db.commitments].sort((a, b) =>
+    b.createdAt.localeCompare(a.createdAt)
+  );
+}
+
+export async function createCommitment(
+  input: Omit<CommitmentRecord, "id" | "createdAt" | "updatedAt" | "completedAt">
+): Promise<CommitmentRecord> {
+  const nowIso = new Date().toISOString();
+  const record: CommitmentRecord = {
+    ...input,
+    id: crypto.randomUUID(),
+    createdAt: nowIso,
+    updatedAt: nowIso,
+    completedAt: input.status === "completed" ? nowIso : null,
+  };
+
+  const supabase = getSupabaseClient();
+  if (supabase) {
+    const { error } = await supabase
+      .from("commitments")
+      .insert(mapCommitmentToSupabaseRow(record));
+    if (error) {
+      throw new Error(`Supabase createCommitment failed: ${error.message}`);
+    }
+    return record;
+  }
+
+  const db = await readLocalDb();
+  db.commitments.unshift(record);
+  await writeLocalDb(db);
+  return record;
+}
+
+export async function updateCommitmentById(
+  id: string,
+  patch: Partial<
+    Pick<
+      CommitmentRecord,
+      | "commitment"
+      | "owner"
+      | "expectedDeadline"
+      | "expectedDeadlineRaw"
+      | "status"
+      | "relatedTaskId"
+    >
+  >
+): Promise<CommitmentRecord | null> {
+  const nowIso = new Date().toISOString();
+  const supabase = getSupabaseClient();
+
+  if (supabase) {
+    const { data, error } = await supabase
+      .from("commitments")
+      .select("*")
+      .eq("id", id)
+      .maybeSingle();
+    if (error) throw new Error(`Supabase fetch commitment failed: ${error.message}`);
+    if (!data) return null;
+
+    const current = mapSupabaseCommitmentRow(data as Record<string, unknown>);
+    const updated: CommitmentRecord = {
+      ...current,
+      ...patch,
+      updatedAt: nowIso,
+      completedAt:
+        patch.status === "completed"
+          ? current.completedAt ?? nowIso
+          : patch.status
+            ? null
+            : current.completedAt,
+    };
+
+    const { error: updateErr } = await supabase
+      .from("commitments")
+      .update(mapCommitmentToSupabaseRow(updated))
+      .eq("id", id);
+    if (updateErr) {
+      throw new Error(`Supabase updateCommitment failed: ${updateErr.message}`);
+    }
+    return updated;
+  }
+
+  const db = await readLocalDb();
+  const idx = db.commitments.findIndex((c) => c.id === id);
+  if (idx === -1) return null;
+
+  const current = db.commitments[idx];
+  const updated: CommitmentRecord = {
+    ...current,
+    ...patch,
+    updatedAt: nowIso,
+    completedAt:
+      patch.status === "completed"
+        ? current.completedAt ?? nowIso
+        : patch.status
+          ? null
+          : current.completedAt,
+  };
+  db.commitments[idx] = updated;
+  await writeLocalDb(db);
+  return updated;
+}
+
+export async function deleteCommitmentById(id: string): Promise<boolean> {
+  const supabase = getSupabaseClient();
+  if (supabase) {
+    const { error } = await supabase.from("commitments").delete().eq("id", id);
+    if (error) {
+      throw new Error(`Supabase deleteCommitment failed: ${error.message}`);
+    }
+    return true;
+  }
+
+  const db = await readLocalDb();
+  const before = db.commitments.length;
+  db.commitments = db.commitments.filter((c) => c.id !== id);
+  if (db.commitments.length === before) return false;
+  await writeLocalDb(db);
+  return true;
+}
+
+// ---------------------------------------------------------------------------
+// Task History & Sync History
+// ---------------------------------------------------------------------------
+
+export async function listTaskHistory(taskId?: string): Promise<TaskHistoryEvent[]> {
+  const supabase = getSupabaseClient();
+  if (supabase) {
+    let query = supabase
+      .from("task_history")
+      .select("*")
+      .order("created_at", { ascending: false })
+      .limit(200);
+    if (taskId) query = query.eq("task_id", taskId);
+    const { data, error } = await query;
+    if (error) throw new Error(`Supabase listTaskHistory failed: ${error.message}`);
+    return (data ?? []).map((row) => ({
+      id: String(row.id),
+      taskId: String(row.task_id),
+      eventType: row.event_type as TaskHistoryEvent["eventType"],
+      fromScheduledDate: row.from_scheduled_date
+        ? String(row.from_scheduled_date)
+        : null,
+      toScheduledDate: row.to_scheduled_date ? String(row.to_scheduled_date) : null,
+      details: String(row.details ?? ""),
+      createdAt: String(row.created_at),
+    }));
+  }
+
+  const db = await readLocalDb();
+  const events = taskId
+    ? db.taskHistory.filter((e) => e.taskId === taskId)
+    : db.taskHistory;
+  return events.slice(0, 200);
+}
+
+export async function listSyncHistory(limit = 25): Promise<SyncHistoryRecord[]> {
+  const supabase = getSupabaseClient();
+  if (supabase) {
+    const { data, error } = await supabase
+      .from("sync_history")
+      .select("*")
+      .order("started_at", { ascending: false })
+      .limit(limit);
+    if (error) throw new Error(`Supabase listSyncHistory failed: ${error.message}`);
+    return (data ?? []).map((row) => ({
+      id: String(row.id),
+      provider: row.provider as SyncHistoryRecord["provider"],
+      status: row.status as SyncHistoryRecord["status"],
+      startedAt: String(row.started_at),
+      completedAt: String(row.completed_at),
+      meetingsChecked: Number(row.meetings_checked ?? 0),
+      meetingsProcessed: Number(row.meetings_processed ?? 0),
+      meetingsPendingTranscript: Number(row.meetings_pending_transcript ?? 0),
+      meetingsSkippedDuplicate: Number(row.meetings_skipped_duplicate ?? 0),
+      tasksCreated: Number(row.tasks_created ?? 0),
+      commitmentsCreated: Number(row.commitments_created ?? 0),
+      errorMessage: row.error_message ? String(row.error_message) : null,
+    }));
+  }
+
+  const db = await readLocalDb();
+  return db.syncHistory.slice(0, limit);
+}
+
+export async function recordSyncHistory(
+  entry: Omit<SyncHistoryRecord, "id">
+): Promise<SyncHistoryRecord> {
+  const record: SyncHistoryRecord = {
+    ...entry,
+    id: crypto.randomUUID(),
+  };
+
+  const supabase = getSupabaseClient();
+  if (supabase) {
+    await supabase
+      .from("sync_history")
+      .insert({
+        id: record.id,
+        provider: record.provider,
+        status: record.status,
+        started_at: record.startedAt,
+        completed_at: record.completedAt,
+        meetings_checked: record.meetingsChecked,
+        meetings_processed: record.meetingsProcessed,
+        meetings_pending_transcript: record.meetingsPendingTranscript,
+        meetings_skipped_duplicate: record.meetingsSkippedDuplicate,
+        tasks_created: record.tasksCreated,
+        commitments_created: record.commitmentsCreated,
+        error_message: record.errorMessage,
+      })
+      .then(() => {}, () => {});
+    return record;
+  }
+
+  const db = await readLocalDb();
+  db.syncHistory.unshift(record);
+  db.syncHistory = db.syncHistory.slice(0, 50);
+  await writeLocalDb(db);
+  return record;
+}
+
+// ---------------------------------------------------------------------------
+// User Settings
+// ---------------------------------------------------------------------------
+
+export async function getUserSettings(): Promise<UserSettings> {
+  const defaults = createDefaultSettings();
+  const supabase = getSupabaseClient();
+  if (supabase) {
+    const { data, error } = await supabase
+      .from("user_settings")
+      .select("*")
+      .eq("id", "default")
+      .maybeSingle();
+    if (error || !data) return defaults;
+    return {
+      userIdentity: String(data.user_identity ?? defaults.userIdentity),
+      timezone: String(data.timezone ?? defaults.timezone),
+      dailyRolloverTime: String(data.daily_rollover_time ?? defaults.dailyRolloverTime),
+      autoRolloverEnabled: Boolean(
+        data.auto_rollover_enabled ?? defaults.autoRolloverEnabled
+      ),
+      syncEnabled: Boolean(data.sync_enabled ?? defaults.syncEnabled),
+      syncIntervalMinutes: Number(
+        data.sync_interval_minutes ?? defaults.syncIntervalMinutes
+      ),
+      primaryModel: String(data.primary_model ?? defaults.primaryModel),
+      fallbackModel: String(data.fallback_model ?? defaults.fallbackModel),
+      notifications: {
+        ...defaults.notifications,
+        ...((data.notifications as Partial<UserSettings["notifications"]>) ?? {}),
+      },
+      updatedAt: String(data.updated_at ?? defaults.updatedAt),
+    };
+  }
+
+  const db = await readLocalDb();
+  return db.userSettings;
+}
+
+export async function updateUserSettings(
+  patch: Partial<Omit<UserSettings, "notifications" | "updatedAt">> & {
+    notifications?: Partial<UserSettings["notifications"]>;
+  }
+): Promise<UserSettings> {
+  const current = await getUserSettings();
+  const updated: UserSettings = {
+    ...current,
+    ...patch,
+    notifications: {
+      ...current.notifications,
+      ...(patch.notifications ?? {}),
+    },
+    updatedAt: new Date().toISOString(),
+  };
+
+  const supabase = getSupabaseClient();
+  if (supabase) {
+    const { error } = await supabase.from("user_settings").upsert({
+      id: "default",
+      user_identity: updated.userIdentity,
+      timezone: updated.timezone,
+      daily_rollover_time: updated.dailyRolloverTime,
+      auto_rollover_enabled: updated.autoRolloverEnabled,
+      sync_enabled: updated.syncEnabled,
+      sync_interval_minutes: updated.syncIntervalMinutes,
+      primary_model: updated.primaryModel,
+      fallback_model: updated.fallbackModel,
+      notifications: updated.notifications,
+      updated_at: updated.updatedAt,
+    });
+    if (error) {
+      throw new Error(`Supabase updateUserSettings failed: ${error.message}`);
+    }
+    return updated;
+  }
+
+  const db = await readLocalDb();
+  db.userSettings = updated;
+  await writeLocalDb(db);
+  return updated;
+}
+
+// ---------------------------------------------------------------------------
+// Wispr Flow OAuth Token & PKCE State Storage (Server-Side Only)
+// ---------------------------------------------------------------------------
+
+export async function getWisprTokens(): Promise<WisprStoredTokens | null> {
+  const supabase = getSupabaseClient();
+  if (supabase) {
+    const { data, error } = await supabase
+      .from("oauth_connections")
+      .select("tokens_encrypted")
+      .eq("provider", "wispr_flow")
+      .maybeSingle();
+    if (error || !data) return null;
+    return data.tokens_encrypted as WisprStoredTokens;
+  }
+
+  const db = await readLocalDb();
+  return db.wisprTokens ?? null;
+}
+
+export async function saveWisprTokens(tokens: WisprStoredTokens): Promise<void> {
+  const supabase = getSupabaseClient();
+  if (supabase) {
+    const { error } = await supabase.from("oauth_connections").upsert({
+      provider: "wispr_flow",
+      tokens_encrypted: tokens,
+      updated_at: new Date().toISOString(),
+    });
+    if (error) throw new Error(`Supabase saveWisprTokens failed: ${error.message}`);
+    return;
+  }
+
+  const db = await readLocalDb();
+  db.wisprTokens = tokens;
+  await writeLocalDb(db);
+}
+
+export async function clearWisprTokens(): Promise<void> {
+  const supabase = getSupabaseClient();
+  if (supabase) {
+    await supabase.from("oauth_connections").delete().eq("provider", "wispr_flow");
+    return;
+  }
+
+  const db = await readLocalDb();
+  db.wisprTokens = null;
+  await writeLocalDb(db);
+}
+
+export async function saveWisprPendingState(
+  pending: WisprOAuthPendingState
+): Promise<void> {
+  const db = await readLocalDb();
+  const cutoff = Date.now() - 15 * 60 * 1000;
+  db.wisprPendingStates = [
+    ...db.wisprPendingStates.filter((s) => Date.parse(s.createdAt) > cutoff),
+    pending,
+  ];
+  await writeLocalDb(db);
+}
+
+export async function consumeWisprPendingState(
+  state: string
+): Promise<WisprOAuthPendingState | null> {
+  const db = await readLocalDb();
+  const found = db.wisprPendingStates.find((s) => s.state === state) ?? null;
+  db.wisprPendingStates = db.wisprPendingStates.filter((s) => s.state !== state);
+  await writeLocalDb(db);
+  return found;
 }

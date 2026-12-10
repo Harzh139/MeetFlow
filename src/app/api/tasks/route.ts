@@ -2,10 +2,15 @@ import { NextResponse } from "next/server";
 import { SaveMeetingTaskInputSchema } from "@/lib/schema";
 import {
   createSingleTask,
+  getUserSettings,
   listTasks,
   runPersistedDailyRollover,
 } from "@/lib/storage";
-import { getTodayDateString, isEligibleForRollover } from "@/lib/rollover";
+import {
+  getCurrentTimeHHMM,
+  getTodayDateString,
+  isEligibleForRollover,
+} from "@/lib/rollover";
 
 export const dynamic = "force-dynamic";
 
@@ -13,13 +18,23 @@ export async function GET(request: Request) {
   try {
     const url = new URL(request.url);
     const autoRollover = url.searchParams.get("autoRollover") === "true";
-    const today = getTodayDateString();
+    const settings = await getUserSettings();
+    const today = getTodayDateString(new Date(), settings.timezone);
+    const currentHHMM = getCurrentTimeHHMM(new Date(), settings.timezone);
 
-    if (autoRollover) {
-      const rolled = await runPersistedDailyRollover(today);
+    const shouldAutoRoll =
+      autoRollover &&
+      settings.autoRolloverEnabled &&
+      currentHHMM >= settings.dailyRolloverTime;
+
+    if (shouldAutoRoll) {
+      const rolled = await runPersistedDailyRollover(today, {
+        ensureWorkingDayTarget: true,
+      });
       return NextResponse.json({
         tasks: rolled.tasks,
         today,
+        timezone: settings.timezone,
         rolledCount: rolled.rolledCount,
         rolledTaskIds: rolled.rolledTaskIds,
         rolloverEligibleCount: 0,
@@ -34,6 +49,7 @@ export async function GET(request: Request) {
     return NextResponse.json({
       tasks,
       today,
+      timezone: settings.timezone,
       rolledCount: 0,
       rolledTaskIds: [],
       rolloverEligibleCount,

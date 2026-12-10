@@ -1,9 +1,22 @@
 export type AssignmentConfidence = "high" | "medium" | "low";
-export type AssignmentType = "explicit" | "unclear" | "unassigned";
+export type AssignmentType =
+  | "explicit"
+  | "strongly_inferred"
+  | "suggested"
+  | "unclear"
+  | "unassigned";
 export type TaskPriority = "urgent" | "high" | "medium" | "low";
 export type TaskStatus = "pending" | "in_progress" | "completed" | "deferred";
 export type TaskCategory = "mine" | "other" | "suggested";
 export type BlockerImpact = "high" | "medium" | "low";
+export type DecisionStatus = "finalized" | "pending_approval";
+export type CommitmentStatus = "open" | "completed" | "at_risk" | "dismissed";
+export type MeetingProcessingStatus =
+  | "pending_transcript"
+  | "processing"
+  | "processed"
+  | "failed";
+export type MeetingSourceProvider = "manual" | "wispr_flow";
 
 export interface DiscussionPoint {
   topic: string;
@@ -15,6 +28,7 @@ export interface DiscussionPoint {
 export interface DecisionItem {
   decision: string;
   rationale: string;
+  status?: DecisionStatus;
   ownerIfMentioned: string | null;
   supportingContext: string;
 }
@@ -31,6 +45,23 @@ export interface UnresolvedQuestion {
   question: string;
   context: string;
   raisedByIfMentioned: string | null;
+}
+
+export interface FollowUpItem {
+  item: string;
+  ownerIfMentioned: string | null;
+  expectedDeliverable: string;
+  dueDateIfMentioned: string | null;
+  supportingContext: string;
+}
+
+export interface ExtractedCommitment {
+  commitment: string;
+  owner: string;
+  expectedDeadline: string | null;
+  expectedDeadlineRaw: string | null;
+  supportingContext: string;
+  relatedTaskTitle: string | null;
 }
 
 export interface ExtractedTask {
@@ -51,6 +82,7 @@ export interface ExtractedTask {
 
 export interface MeetingAnalysis {
   executiveSummary: string;
+  meetingObjective?: string;
   followUpReport: string;
   discussionPoints: DiscussionPoint[];
   decisions: DecisionItem[];
@@ -58,6 +90,8 @@ export interface MeetingAnalysis {
   myActionItems: ExtractedTask[];
   otherActionItems: ExtractedTask[];
   suggestedActions: ExtractedTask[];
+  followUps?: FollowUpItem[];
+  commitments?: ExtractedCommitment[];
   unresolvedQuestions: UnresolvedQuestion[];
 }
 
@@ -65,6 +99,22 @@ export interface RolloverEvent {
   fromDate: string;
   toDate: string;
   rolledAt: string;
+}
+
+export interface TaskHistoryEvent {
+  id: string;
+  taskId: string;
+  eventType:
+    | "created"
+    | "updated"
+    | "rolled_over"
+    | "completed"
+    | "reopened"
+    | "confirmed";
+  fromScheduledDate?: string | null;
+  toScheduledDate?: string | null;
+  details: string;
+  createdAt: string;
 }
 
 export interface TaskRecord {
@@ -83,11 +133,31 @@ export interface TaskRecord {
   sourceMeetingId: string | null;
   sourceMeeting: string;
   supportingContext: string;
+  notes?: string;
+  disableRollover?: boolean;
+  fixedDate?: boolean;
   status: TaskStatus;
   carryForwardCount: number;
   rolloverHistory: RolloverEvent[];
   confirmed: boolean;
   fingerprint: string;
+  createdAt: string;
+  updatedAt: string;
+  completedAt: string | null;
+}
+
+export interface CommitmentRecord {
+  id: string;
+  commitment: string;
+  owner: string;
+  sourceMeetingId: string | null;
+  sourceMeeting: string;
+  meetingDate: string;
+  expectedDeadline: string | null;
+  expectedDeadlineRaw: string | null;
+  status: CommitmentStatus;
+  relatedTaskId: string | null;
+  supportingContext: string;
   createdAt: string;
   updatedAt: string;
   completedAt: string | null;
@@ -103,7 +173,60 @@ export interface MeetingRecord {
   analysis: MeetingAnalysis;
   modelUsed: string;
   isMock: boolean;
+  externalMeetingId?: string | null;
+  sourceProvider?: MeetingSourceProvider;
+  processingStatus?: MeetingProcessingStatus;
+  meetingEndedAt?: string | null;
   createdAt: string;
+}
+
+export interface SyncHistoryRecord {
+  id: string;
+  provider: "wispr_flow" | "wispr_flow_demo";
+  status: "success" | "partial" | "failed";
+  startedAt: string;
+  completedAt: string;
+  meetingsChecked: number;
+  meetingsProcessed: number;
+  meetingsPendingTranscript: number;
+  meetingsSkippedDuplicate: number;
+  tasksCreated: number;
+  commitmentsCreated: number;
+  errorMessage: string | null;
+}
+
+export interface NotificationPreferences {
+  overdueAlerts: boolean;
+  commitmentReminders: boolean;
+  syncNotifications: boolean;
+  rolloverSummary: boolean;
+}
+
+export interface UserSettings {
+  userIdentity: string;
+  timezone: string;
+  dailyRolloverTime: string; // HH:MM in configured timezone
+  autoRolloverEnabled: boolean;
+  syncEnabled: boolean;
+  syncIntervalMinutes: number;
+  primaryModel: string;
+  fallbackModel: string;
+  notifications: NotificationPreferences;
+  updatedAt: string;
+}
+
+export interface WisprConnectionPublicStatus {
+  connected: boolean;
+  mode: "oauth" | "disconnected";
+  endpoint: string;
+  accountLabel: string | null;
+  connectedAt: string | null;
+  expiresAt: string | null;
+  scopes: string[];
+  lastSyncAt: string | null;
+  lastVerifiedAt: string | null;
+  availableTools: string[];
+  lastError: string | null;
 }
 
 export interface DuplicateMatch {
@@ -144,6 +267,64 @@ export interface AnalyzeResponsePayload {
   analyzedAt: string;
 }
 
+export interface MemoryCitation {
+  meetingId: string;
+  meetingTitle: string;
+  meetingDate: string;
+  matchType: "decision" | "blocker" | "task" | "commitment" | "summary" | "transcript";
+  excerpt: string;
+  score: number;
+}
+
+export interface MemoryQueryResult {
+  query: string;
+  answer: string;
+  citations: MemoryCitation[];
+  matchedMeetingsCount: number;
+  modelUsed: string;
+  isMock: boolean;
+}
+
+export interface WeeklyInsightsMetrics {
+  weekStart: string;
+  weekEnd: string;
+  today: string;
+  timezone: string;
+  tasksCompletedThisWeek: number;
+  tasksCompletedTotal: number;
+  tasksCreatedFromMeetingsThisWeek: number;
+  tasksCreatedFromMeetingsTotal: number;
+  tasksCarriedForwardActive: number;
+  totalCarryForwardEvents: number;
+  overdueTasksCount: number;
+  pendingTasksCount: number;
+  awaitingConfirmationCount: number;
+  completionRatePercent: number;
+  repeatedlyDelayedTasks: Array<{
+    id: string;
+    title: string;
+    carryForwardCount: number;
+    scheduledDate: string;
+    explicitDeadline: string | null;
+    sourceMeeting: string;
+  }>;
+  outstandingCommitmentsCount: number;
+  approachingCommitmentsCount: number;
+  meetingsThisWeek: number;
+  avgTasksPerMeeting: number;
+  workloadByPriority: Record<TaskPriority, number>;
+  dailyCompletions: Array<{ date: string; completed: number; created: number }>;
+}
+
+export interface WeeklyAiReview {
+  summary: string;
+  observations: string[];
+  suggestedImprovements: string[];
+  modelUsed: string;
+  isMock: boolean;
+  generatedAt: string;
+}
+
 export interface SystemStatus {
   configuredModel: string;
   fallbackModel: string | null;
@@ -151,4 +332,6 @@ export interface SystemStatus {
   mockModeEnabled: boolean;
   storageBackend: "supabase" | "local-json";
   today: string;
+  timezone: string;
+  wisprConnected: boolean;
 }

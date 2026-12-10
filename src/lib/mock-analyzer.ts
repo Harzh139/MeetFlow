@@ -358,8 +358,61 @@ export function runMockMeetingAnalysis(params: {
     }
   }
 
+  const followUps: MeetingAnalysis["followUps"] = [];
+  const commitments: NonNullable<MeetingAnalysis["commitments"]> = [];
+
+  for (const item of [...myActionItems, ...otherActionItems]) {
+    const isPersonalPromise =
+      /\b(i'll|i will|i am going to|i can take|will send|will share|will finish|will coordinate)\b/i.test(
+        item.supportingContext
+      ) &&
+      !/\b(maybe|perhaps|might|could possibly|if we want|what if)\b/i.test(
+        item.supportingContext
+      );
+
+    if (isPersonalPromise && item.assignedPerson) {
+      commitments.push({
+        commitment: item.title,
+        owner: item.assignedPerson,
+        expectedDeadline: item.explicitDeadline,
+        expectedDeadlineRaw: item.explicitDeadlineRaw,
+        supportingContext: item.supportingContext,
+        relatedTaskTitle: item.title,
+      });
+    }
+
+    if (
+      /\b(follow up|share|send|review|check in|next week|sync|deliverable)\b/i.test(
+        item.supportingContext
+      )
+    ) {
+      followUps.push({
+        item: item.title,
+        ownerIfMentioned: item.assignedPerson,
+        expectedDeliverable: item.description,
+        dueDateIfMentioned: item.explicitDeadline,
+        supportingContext: item.supportingContext,
+      });
+    }
+  }
+
+  const normalizedDecisions = decisions.map((d) => ({
+    ...d,
+    status: /\b(pending|approval|sign-off|confirm with|tbd|wait for)\b/i.test(
+      `${d.decision} ${d.supportingContext}`
+    )
+      ? ("pending_approval" as const)
+      : ("finalized" as const),
+  }));
+
+  const meetingObjective =
+    utterances[0]?.text
+      ? `Align on ${meetingTitle}: ${utterances[0].text.slice(0, 140)}`
+      : `Review progress, decisions, and next steps for ${meetingTitle}.`;
+
   const candidate: MeetingAnalysis = {
     executiveSummary,
+    meetingObjective,
     followUpReport: followUpLines.join("\n").trim(),
     discussionPoints:
       discussionPoints.length > 0
@@ -372,11 +425,13 @@ export function runMockMeetingAnalysis(params: {
               speakers: detectedSpeakers,
             },
           ],
-    decisions,
+    decisions: normalizedDecisions,
     blockers,
     myActionItems,
     otherActionItems,
     suggestedActions,
+    followUps,
+    commitments,
     unresolvedQuestions,
   };
 

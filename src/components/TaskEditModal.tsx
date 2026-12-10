@@ -27,7 +27,11 @@ interface TaskEditModalProps {
         | "explicitDeadline"
         | "explicitDeadlineRaw"
         | "scheduledDate"
+        | "notes"
+        | "disableRollover"
+        | "fixedDate"
         | "status"
+        | "confirmed"
       >
     >
   ) => Promise<void>;
@@ -48,6 +52,11 @@ export function TaskEditModal({ task, onClose, onSave }: TaskEditModalProps) {
     task.explicitDeadline ?? ""
   );
   const [scheduledDate, setScheduledDate] = useState(task.scheduledDate);
+  const [notes, setNotes] = useState(task.notes ?? "");
+  const [disableRollover, setDisableRollover] = useState(
+    Boolean(task.disableRollover)
+  );
+  const [fixedDate, setFixedDate] = useState(Boolean(task.fixedDate));
   const [saving, setSaving] = useState(false);
 
   async function handleSubmit(e: React.FormEvent) {
@@ -69,6 +78,9 @@ export function TaskEditModal({ task, onClose, onSave }: TaskEditModalProps) {
             ? explicitDeadline.trim() || null
             : task.explicitDeadlineRaw,
         scheduledDate,
+        notes: notes.trim(),
+        disableRollover,
+        fixedDate,
       });
       onClose();
     } finally {
@@ -248,6 +260,40 @@ export function TaskEditModal({ task, onClose, onSave }: TaskEditModalProps) {
                 className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none"
               />
             </div>
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs font-medium text-slate-700">
+              Notes
+            </label>
+            <textarea
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              rows={2}
+              placeholder="Add personal execution notes, links, or status updates..."
+              className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-100"
+            />
+          </div>
+
+          <div className="flex flex-wrap gap-4 rounded-lg border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-xs text-slate-700">
+            <label className="inline-flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={disableRollover}
+                onChange={(e) => setDisableRollover(e.target.checked)}
+                className="rounded border-slate-300 text-indigo-600"
+              />
+              Disable daily rollover for this task
+            </label>
+            <label className="inline-flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={fixedDate}
+                onChange={(e) => setFixedDate(e.target.checked)}
+                className="rounded border-slate-300 text-indigo-600"
+              />
+              Fixed-date task (keep on original scheduled date)
+            </label>
           </div>
 
           <div className="rounded-lg border border-slate-100 bg-slate-50 p-3">

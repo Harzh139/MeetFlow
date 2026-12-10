@@ -1,9 +1,9 @@
 import { NextResponse } from "next/server";
 import { AnalyzeRequestSchema } from "@/lib/schema";
 import { analyzeMeetingTranscript, GeminiAnalysisError } from "@/lib/gemini";
+import { getUserSettings } from "@/lib/storage";
 
 export const dynamic = "force-dynamic";
-// Allow time for retries + fallback model on serverless hosts (e.g. Vercel)
 export const maxDuration = 120;
 
 export async function POST(request: Request) {
@@ -24,7 +24,12 @@ export async function POST(request: Request) {
       );
     }
 
-    const result = await analyzeMeetingTranscript(parsed.data);
+    const settings = await getUserSettings();
+    const result = await analyzeMeetingTranscript({
+      ...parsed.data,
+      primaryModel: settings.primaryModel,
+      fallbackModel: settings.fallbackModel || null,
+    });
     return NextResponse.json(result, { status: 200 });
   } catch (err) {
     if (err instanceof GeminiAnalysisError) {

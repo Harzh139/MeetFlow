@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { runPersistedDailyRollover } from "@/lib/storage";
+import { getUserSettings, runPersistedDailyRollover } from "@/lib/storage";
 import { getTodayDateString } from "@/lib/rollover";
 
 export const dynamic = "force-dynamic";
@@ -11,12 +11,16 @@ const RolloverRequestSchema = z
       .string()
       .regex(/^\d{4}-\d{2}-\d{2}$/, "targetDate must be YYYY-MM-DD")
       .optional(),
+    ensureWorkingDayTarget: z.boolean().optional(),
   })
   .optional();
 
 export async function POST(request: Request) {
   try {
-    let targetDate = getTodayDateString();
+    const settings = await getUserSettings();
+    let targetDate = getTodayDateString(new Date(), settings.timezone);
+    let ensureWorkingDayTarget = true;
+
     const contentType = request.headers.get("content-type") ?? "";
     if (contentType.includes("application/json")) {
       const rawBody = await request.text();
@@ -32,10 +36,15 @@ export async function POST(request: Request) {
         if (parsed.data?.targetDate) {
           targetDate = parsed.data.targetDate;
         }
+        if (parsed.data?.ensureWorkingDayTarget !== undefined) {
+          ensureWorkingDayTarget = parsed.data.ensureWorkingDayTarget;
+        }
       }
     }
 
-    const result = await runPersistedDailyRollover(targetDate);
+    const result = await runPersistedDailyRollover(targetDate, {
+      ensureWorkingDayTarget,
+    });
     return NextResponse.json(result);
   } catch (err) {
     const message =

@@ -1,0 +1,1024 @@
+import crypto from "crypto";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import type { WisprConnectionPublicStatus } from "@/types/meetflow";
+
+export const WISPR_FLOW_MCP_ENDPOINT = (
+  process.env.WISPR_FLOW_MCP_URL?.trim() || "https://api.wisprflow.ai/connect/mcp"
+).replace(/\/+$/, "");
+
+/**
+ * Strictly read-only guard: MeetFlow must NEVER invoke any mutating tool on Wispr Flow.
+ */
+const FORBIDDEN_MUTATION_WORDS = new Set([
+  "create",
+  "update",
+  "edit",
+  "delete",
+  "remove",
+  "destroy",
+  "write",
+  "mutate",
+  "archive",
+  "trash",
+  "modify",
+  "set",
+  "put",
+  "patch",
+  "post",
+]);
+
+function isForbiddenMutationTool(toolName: string): boolean {
+  const parts = toolName
+    .replace(/([a-z])([A-Z])/g, "$1_$2")
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+  return parts.some((p) => FORBIDDEN_MUTATION_WORDS.has(p));
+}
+
+export function assertReadOnlyTool(toolName: string): void {
+  if (isForbiddenMutationTool(toolName)) {
+    throw new Error(
+      `Blocked non-read-only MCP tool "${toolName}". Wispr Flow integration is strictly read-only.`
+    );
+  }
+}
+
+export interface WisprStoredTokens {
+  accessTokenEncrypted: string;
+  refreshTokenEncrypted: string | null;
+  tokenType: string;
+  scope: string;
+  expiresAt: string | null;
+  clientId: string;
+  redirectUri: string;
+  resource: string;
+  tokenEndpoint: string;
+  authorizationEndpoint: string;
+  revocationEndpoint: string | null;
+  accountLabel: string | null;
+  connectedAt: string;
+  lastSyncAt: string | null;
+  lastVerifiedAt: string | null;
+  availableTools: string[];
+  lastError: string | null;
+}
+
+export interface WisprOAuthPendingState {
+  state: string;
+  codeVerifier: string;
+  redirectUri: string;
+  clientId: string;
+  resource: string;
+  scope: string;
+  tokenEndpoint: string;
+  authorizationEndpoint: string;
+  revocationEndpoint: string | null;
+  createdAt: string;
+}
+
+export interface WisprRemoteMeeting {
+  externalId: string;
+  title: string;
+  meetingDate: string; // YYYY-MM-DD
+  startedAt: string | null;
+  endedAt: string | null;
+  hasEnded: boolean;
+  attendees: string[];
+  summary: string | null;
+  notes: string | null;
+  transcript: string | null;
+  transcriptReady: boolean;
+  hasMoreTranscript?: boolean;
+  calendarEventId?: string | null;
+}
+
+export interface WisprMeetingProvider {
+  readonly providerName: "wispr_flow" | "wispr_flow_demo";
+  listRecentMeetings(options?: {
+    sinceIso?: string;
+    limit?: number;
+  }): Promise<WisprRemoteMeeting[]>;
+  getFullTranscript(externalMeetingId: string): Promise<{
+    transcript: string | null;
+    summary: string | null;
+    notes: string | null;
+    attendees: string[];
+    pagesFetched: number;
+  }>;
+}
+
+// ---------------------------------------------------------------------------
+// Server-side AES-256-GCM encryption for stored OAuth tokens
+// ---------------------------------------------------------------------------
+
+function deriveEncryptionKey(): Buffer {
+  const secret =
+    process.env.WISPR_TOKEN_ENCRYPTION_KEY?.trim() ||
+    process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() ||
+    process.env.GEMINI_API_KEY?.trim() ||
+    "meetflow-local-dev-token-key";
+  return crypto.createHash("sha256").update(secret).digest();
+}
+
+export function encryptToken(plaintext: string): string {
+  const key = deriveEncryptionKey();
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
+  const encrypted = Buffer.concat([
+    cipher.update(plaintext, "utf8"),
+    cipher.final(),
+  ]);
+  const tag = cipher.getAuthTag();
+  return `${iv.toString("base64")}.${tag.toString("base64")}.${encrypted.toString("base64")}`;
+}
+
+export function decryptToken(payload: string): string {
+  const parts = payload.split(".");
+  if (parts.length !== 3) {
+    throw new Error("Invalid encrypted token format.");
+  }
+  const key = deriveEncryptionKey();
+  const iv = Buffer.from(parts[0], "base64");
+  const tag = Buffer.from(parts[1], "base64");
+  const encrypted = Buffer.from(parts[2], "base64");
+  const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
+  decipher.setAuthTag(tag);
+  return Buffer.concat([decipher.update(encrypted), decipher.final()]).toString(
+    "utf8"
+  );
+}
+
+// ---------------------------------------------------------------------------
+// MCP Authorization Discovery (RFC 9728 + RFC 8414 + PKCE S256)
+// Discovers auth requirements directly from https://api.wisprflow.ai/connect/mcp
+// ---------------------------------------------------------------------------
+
+export interface OAuthDiscoveryMetadata {
+  resource: string;
+  authorizationServer: string;
+  authorizationEndpoint: string;
+  tokenEndpoint: string;
+  registrationEndpoint: string | null;
+  revocationEndpoint: string | null;
+  scopes: string[];
+  supportsPkceS256: boolean;
+}
+
+export function generatePkcePair(): {
+  codeVerifier: string;
+  codeChallenge: string;
+} {
+  const codeVerifier = crypto.randomBytes(32).toString("base64url");
+  const codeChallenge = crypto
+    .createHash("sha256")
+    .update(codeVerifier)
+    .digest("base64url");
+  return { codeVerifier, codeChallenge };
+}
+
+export function getAppBaseUrl(requestOrigin?: string): string {
+  return (
+    process.env.NEXT_PUBLIC_APP_URL?.trim().replace(/\/+$/, "") ||
+    requestOrigin?.replace(/\/+$/, "") ||
+    "http://localhost:3000"
+  );
+}
+
+export function getWisprRedirectUri(requestOrigin?: string): string {
+  return `${getAppBaseUrl(requestOrigin)}/api/wispr/callback`;
+}
+
+/**
+ * Parses Bearer challenge parameters from WWW-Authenticate header:
+ * e.g. Bearer resource_metadata="https://...", scope="openid offline_access"
+ */
+export function parseWwwAuthenticateHeader(header: string | null): {
+  resourceMetadataUrl: string | null;
+  scope: string | null;
+} {
+  if (!header) return { resourceMetadataUrl: null, scope: null };
+  const resourceMatch = header.match(/resource_metadata="([^"]+)"/i);
+  const scopeMatch = header.match(/scope="([^"]+)"/i);
+  return {
+    resourceMetadataUrl: resourceMatch?.[1] ?? null,
+    scope: scopeMatch?.[1] ?? null,
+  };
+}
+
+/**
+ * Determines the supported authentication/authorization flow directly from the
+ * Wispr Flow MCP server (https://api.wisprflow.ai/connect/mcp) per MCP Auth spec.
+ */
+export async function discoverWisprOAuthMetadata(
+  mcpUrl: string = WISPR_FLOW_MCP_ENDPOINT,
+  fetchImpl: typeof fetch = fetch
+): Promise<OAuthDiscoveryMetadata> {
+  const cleanMcpUrl = mcpUrl.replace(/\/+$/, "");
+  const parsedUrl = new URL(cleanMcpUrl);
+  const origin = parsedUrl.origin;
+
+  // Step 1: Probe the MCP endpoint to read its 401 WWW-Authenticate challenge
+  let resourceMetadataUrl: string | null = null;
+  let challengedScopes: string[] = [];
+
+  try {
+    const probeRes = await fetchImpl(cleanMcpUrl, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: {
+          protocolVersion: "2025-03-26",
+          capabilities: {},
+          clientInfo: { name: "meetflow", version: "1.0.0" },
+        },
+      }),
+    });
+
+    const wwwAuth = probeRes.headers.get("www-authenticate");
+    const parsedChallenge = parseWwwAuthenticateHeader(wwwAuth);
+    resourceMetadataUrl = parsedChallenge.resourceMetadataUrl;
+    if (parsedChallenge.scope) {
+      challengedScopes = parsedChallenge.scope.split(/\s+/).filter(Boolean);
+    }
+  } catch {
+    // Fall through to standard well-known discovery below
+  }
+
+  // Step 2: Fetch RFC 9728 Protected Resource Metadata
+  const prmCandidates = [
+    resourceMetadataUrl,
+    `${origin}/.well-known/oauth-protected-resource`,
+    `${origin}/.well-known/oauth-protected-resource${parsedUrl.pathname}`,
+  ].filter((u): u is string => Boolean(u));
+
+  let resource = cleanMcpUrl;
+  let authServerOrigin = origin;
+  let prmScopes: string[] = [];
+
+  for (const candidate of prmCandidates) {
+    try {
+      const prmRes = await fetchImpl(candidate, {
+        headers: { Accept: "application/json" },
+      });
+      if (!prmRes.ok) continue;
+      const prm = (await prmRes.json()) as {
+        resource?: string;
+        authorization_servers?: string[];
+        scopes_supported?: string[];
+      };
+      if (prm.resource) resource = prm.resource;
+      if (
+        Array.isArray(prm.authorization_servers) &&
+        prm.authorization_servers[0]
+      ) {
+        authServerOrigin = prm.authorization_servers[0].replace(/\/+$/, "");
+      }
+      if (Array.isArray(prm.scopes_supported)) {
+        prmScopes = prm.scopes_supported;
+      }
+      break;
+    } catch {
+      // Try next candidate
+    }
+  }
+
+  // Step 3: Fetch RFC 8414 Authorization Server Metadata (with OIDC fallback)
+  interface AuthServerMetadataResponse {
+    authorization_endpoint?: string;
+    token_endpoint?: string;
+    registration_endpoint?: string;
+    revocation_endpoint?: string;
+    scopes_supported?: string[];
+    code_challenge_methods_supported?: string[];
+  }
+  let meta: AuthServerMetadataResponse | null = null;
+
+  for (const suffix of [
+    "/.well-known/oauth-authorization-server",
+    "/.well-known/openid-configuration",
+  ]) {
+    try {
+      const res = await fetchImpl(`${authServerOrigin}${suffix}`, {
+        headers: { Accept: "application/json" },
+      });
+      if (res.ok) {
+        meta = (await res.json()) as AuthServerMetadataResponse;
+        break;
+      }
+    } catch {
+      // Try next well-known endpoint
+    }
+  }
+
+  if (!meta?.authorization_endpoint || !meta?.token_endpoint) {
+    throw new Error(
+      `Unable to discover OAuth endpoints from Wispr Flow MCP (${cleanMcpUrl}). Verify network connectivity to ${authServerOrigin}.`
+    );
+  }
+
+  const scopes =
+    challengedScopes.length > 0
+      ? challengedScopes
+      : prmScopes.length > 0
+        ? prmScopes
+        : Array.isArray(meta.scopes_supported) && meta.scopes_supported.length > 0
+          ? meta.scopes_supported
+          : ["openid", "offline_access"];
+
+  const supportsPkceS256 =
+    !Array.isArray(meta.code_challenge_methods_supported) ||
+    meta.code_challenge_methods_supported.includes("S256");
+
+  return {
+    resource,
+    authorizationServer: authServerOrigin,
+    authorizationEndpoint: meta.authorization_endpoint,
+    tokenEndpoint: meta.token_endpoint,
+    registrationEndpoint: meta.registration_endpoint ?? null,
+    revocationEndpoint: meta.revocation_endpoint ?? null,
+    scopes,
+    supportsPkceS256,
+  };
+}
+
+/**
+ * Initiates the browser-based OAuth 2.1 + PKCE authorization flow discovered directly
+ * from the Wispr Flow MCP server. Uses the server's public client registration endpoint
+ * when advertised — no manual client ID or secret required from the user.
+ */
+export async function buildWisprAuthorizationRequest(params: {
+  redirectUri: string;
+  cachedClientId?: string | null;
+  fetchImpl?: typeof fetch;
+}): Promise<{
+  authorizationUrl: string;
+  pendingState: WisprOAuthPendingState;
+}> {
+  const fetchImpl = params.fetchImpl ?? fetch;
+  const metadata = await discoverWisprOAuthMetadata(
+    WISPR_FLOW_MCP_ENDPOINT,
+    fetchImpl
+  );
+
+  let clientId = params.cachedClientId?.trim() || "";
+
+  if (!clientId) {
+    if (!metadata.registrationEndpoint) {
+      throw new Error(
+        `Wispr Flow's authorization server (${metadata.authorizationServer}) did not advertise a public client registration endpoint.`
+      );
+    }
+
+    const regRes = await fetchImpl(metadata.registrationEndpoint, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: JSON.stringify({
+        client_name: "MeetFlow",
+        redirect_uris: [params.redirectUri],
+        grant_types: ["authorization_code", "refresh_token"],
+        response_types: ["code"],
+        token_endpoint_auth_method: "none",
+      }),
+    });
+
+    if (!regRes.ok) {
+      const errBody = await regRes.text().catch(() => "");
+      throw new Error(
+        `Wispr Flow client registration failed (${regRes.status}): ${errBody.slice(0, 200)}`
+      );
+    }
+
+    const regData = (await regRes.json()) as { client_id?: string };
+    if (!regData.client_id) {
+      throw new Error(
+        "Wispr Flow client registration response did not include a client_id."
+      );
+    }
+    clientId = regData.client_id;
+  }
+
+  const state = crypto.randomBytes(24).toString("base64url");
+  const { codeVerifier, codeChallenge } = generatePkcePair();
+  const scopeStr = metadata.scopes.join(" ");
+
+  const authUrl = new URL(metadata.authorizationEndpoint);
+  authUrl.searchParams.set("response_type", "code");
+  authUrl.searchParams.set("client_id", clientId);
+  authUrl.searchParams.set("redirect_uri", params.redirectUri);
+  authUrl.searchParams.set("state", state);
+  authUrl.searchParams.set("code_challenge", codeChallenge);
+  authUrl.searchParams.set("code_challenge_method", "S256");
+  authUrl.searchParams.set("resource", metadata.resource);
+  if (scopeStr) {
+    authUrl.searchParams.set("scope", scopeStr);
+  }
+
+  return {
+    authorizationUrl: authUrl.toString(),
+    pendingState: {
+      state,
+      codeVerifier,
+      redirectUri: params.redirectUri,
+      clientId,
+      resource: metadata.resource,
+      scope: scopeStr,
+      tokenEndpoint: metadata.tokenEndpoint,
+      authorizationEndpoint: metadata.authorizationEndpoint,
+      revocationEndpoint: metadata.revocationEndpoint,
+      createdAt: new Date().toISOString(),
+    },
+  };
+}
+
+export async function exchangeWisprAuthorizationCode(params: {
+  code: string;
+  pendingState: WisprOAuthPendingState;
+  fetchImpl?: typeof fetch;
+}): Promise<WisprStoredTokens> {
+  const fetchImpl = params.fetchImpl ?? fetch;
+  const body = new URLSearchParams({
+    grant_type: "authorization_code",
+    code: params.code,
+    redirect_uri: params.pendingState.redirectUri,
+    client_id: params.pendingState.clientId,
+    code_verifier: params.pendingState.codeVerifier,
+    resource: params.pendingState.resource,
+  });
+
+  const res = await fetchImpl(params.pendingState.tokenEndpoint, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/x-www-form-urlencoded",
+      Accept: "application/json",
+    },
+    body: body.toString(),
+  });
+
+  if (!res.ok) {
+    const errText = await res.text().catch(() => "");
+    throw new Error(
+      `Wispr Flow authorization code exchange failed (${res.status}): ${errText.slice(0, 200)}`
+    );
+  }
+
+  const tokenData = (await res.json()) as {
+    access_token?: string;
+    refresh_token?: string;
+    token_type?: string;
+    scope?: string;
+    expires_in?: number;
+  };
+
+  if (!tokenData.access_token) {
+    throw new Error(
+      "Wispr Flow token response did not include an access_token."
+    );
+  }
+
+  const now = Date.now();
+  const expiresAt =
+    typeof tokenData.expires_in === "number"
+      ? new Date(now + tokenData.expires_in * 1000).toISOString()
+      : null;
+
+  return {
+    accessTokenEncrypted: encryptToken(tokenData.access_token),
+    refreshTokenEncrypted: tokenData.refresh_token
+      ? encryptToken(tokenData.refresh_token)
+      : null,
+    tokenType: tokenData.token_type || "Bearer",
+    scope: tokenData.scope || params.pendingState.scope || "openid offline_access",
+    expiresAt,
+    clientId: params.pendingState.clientId,
+    redirectUri: params.pendingState.redirectUri,
+    resource: params.pendingState.resource,
+    tokenEndpoint: params.pendingState.tokenEndpoint,
+    authorizationEndpoint: params.pendingState.authorizationEndpoint,
+    revocationEndpoint: params.pendingState.revocationEndpoint,
+    accountLabel: "Wispr Flow Account",
+    connectedAt: new Date(now).toISOString(),
+    lastSyncAt: null,
+    lastVerifiedAt: null,
+    availableTools: [],
+    lastError: null,
+  };
+}
+
+export async function refreshWisprTokensIfNeeded(
+  tokens: WisprStoredTokens,
+  fetchImpl: typeof fetch = fetch
+): Promise<{ tokens: WisprStoredTokens; refreshed: boolean }> {
+  if (!tokens.expiresAt || !tokens.refreshTokenEncrypted) {
+    return { tokens, refreshed: false };
+  }
+
+  const expiresMs = Date.parse(tokens.expiresAt);
+  const twoMinutes = 2 * 60 * 1000;
+  if (Number.isNaN(expiresMs) || expiresMs - Date.now() > twoMinutes) {
+    return { tokens, refreshed: false };
+  }
+
+  const refreshToken = decryptToken(tokens.refreshTokenEncrypted);
+  const body = new URLSearchParams({
+    grant_type: "refresh_token",
+    refresh_token: refreshToken,
+    client_id: tokens.clientId,
+    resource: tokens.resource || WISPR_FLOW_MCP_ENDPOINT,
+  });
+
+  const res = await fetchImpl(tokens.tokenEndpoint, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/x-www-form-urlencoded",
+      Accept: "application/json",
+    },
+    body: body.toString(),
+  });
+
+  if (!res.ok) {
+    throw new Error(
+      `Wispr Flow session expired and refresh failed (${res.status}). Please reconnect Wispr Flow in Settings.`
+    );
+  }
+
+  const tokenData = (await res.json()) as {
+    access_token?: string;
+    refresh_token?: string;
+    token_type?: string;
+    scope?: string;
+    expires_in?: number;
+  };
+
+  if (!tokenData.access_token) {
+    throw new Error("Wispr Flow token refresh response missing access_token.");
+  }
+
+  const updated: WisprStoredTokens = {
+    ...tokens,
+    accessTokenEncrypted: encryptToken(tokenData.access_token),
+    refreshTokenEncrypted: tokenData.refresh_token
+      ? encryptToken(tokenData.refresh_token)
+      : tokens.refreshTokenEncrypted,
+    tokenType: tokenData.token_type || tokens.tokenType,
+    scope: tokenData.scope || tokens.scope,
+    expiresAt:
+      typeof tokenData.expires_in === "number"
+        ? new Date(Date.now() + tokenData.expires_in * 1000).toISOString()
+        : tokens.expiresAt,
+    lastError: null,
+  };
+
+  return { tokens: updated, refreshed: true };
+}
+
+/**
+ * Best-effort token revocation on disconnect using the server's revocation_endpoint.
+ */
+export async function revokeWisprTokens(
+  tokens: WisprStoredTokens,
+  fetchImpl: typeof fetch = fetch
+): Promise<void> {
+  if (!tokens.revocationEndpoint) return;
+  const targets: Array<{ token: string; hint: string }> = [];
+  if (tokens.refreshTokenEncrypted) {
+    try {
+      targets.push({
+        token: decryptToken(tokens.refreshTokenEncrypted),
+        hint: "refresh_token",
+      });
+    } catch {
+      // Ignore decrypt errors on cleanup
+    }
+  }
+  try {
+    targets.push({
+      token: decryptToken(tokens.accessTokenEncrypted),
+      hint: "access_token",
+    });
+  } catch {
+    // Ignore
+  }
+
+  for (const item of targets) {
+    try {
+      await fetchImpl(tokens.revocationEndpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          token: item.token,
+          token_type_hint: item.hint,
+          client_id: tokens.clientId,
+        }).toString(),
+      });
+    } catch {
+      // Best-effort revocation
+    }
+  }
+}
+
+export function toPublicWisprStatus(
+  tokens: WisprStoredTokens | null
+): WisprConnectionPublicStatus {
+  return {
+    connected: Boolean(tokens),
+    mode: tokens ? "oauth" : "disconnected",
+    endpoint: WISPR_FLOW_MCP_ENDPOINT,
+    accountLabel: tokens?.accountLabel ?? null,
+    connectedAt: tokens?.connectedAt ?? null,
+    expiresAt: tokens?.expiresAt ?? null,
+    scopes: tokens?.scope ? tokens.scope.split(/\s+/).filter(Boolean) : [],
+    lastSyncAt: tokens?.lastSyncAt ?? null,
+    lastVerifiedAt: tokens?.lastVerifiedAt ?? null,
+    availableTools: tokens?.availableTools ?? [],
+    lastError: tokens?.lastError ?? null,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Official MCP SDK Read-Only Client for Wispr Flow
+// ---------------------------------------------------------------------------
+
+function parseMcpToolContent(result: unknown): unknown {
+  if (!result || typeof result !== "object") return null;
+  const r = result as {
+    structuredContent?: unknown;
+    content?: Array<{ type?: string; text?: string }>;
+  };
+  if (r.structuredContent !== undefined) return r.structuredContent;
+  if (Array.isArray(r.content)) {
+    const textParts = r.content
+      .filter((c) => c.type === "text" && typeof c.text === "string")
+      .map((c) => c.text as string);
+    const joined = textParts.join("\n").trim();
+    if (!joined) return null;
+    try {
+      return JSON.parse(joined);
+    } catch {
+      return joined;
+    }
+  }
+  return result;
+}
+
+function normalizeRemoteMeeting(
+  raw: Record<string, unknown>
+): WisprRemoteMeeting | null {
+  const externalId = String(
+    raw.id ?? raw.meeting_id ?? raw.meetingId ?? raw.note_id ?? raw.event_id ?? ""
+  ).trim();
+  if (!externalId) return null;
+
+  const title = String(
+    raw.title ?? raw.name ?? raw.subject ?? "Untitled Wispr Meeting"
+  ).trim();
+  const startedAt =
+    raw.started_at ?? raw.start_time ?? raw.startTime ?? raw.created_at ?? null;
+  const endedAt = raw.ended_at ?? raw.end_time ?? raw.endTime ?? null;
+  const dateSource = String(startedAt ?? endedAt ?? new Date().toISOString());
+  const meetingDate = /^\d{4}-\d{2}-\d{2}/.test(dateSource)
+    ? dateSource.slice(0, 10)
+    : new Date().toISOString().slice(0, 10);
+
+  const endedMs = endedAt ? Date.parse(String(endedAt)) : NaN;
+  const statusStr = String(raw.status ?? "").toLowerCase();
+  const hasEnded =
+    statusStr === "completed" ||
+    statusStr === "ended" ||
+    (!Number.isNaN(endedMs) && endedMs <= Date.now()) ||
+    (!endedAt && Boolean(raw.transcript || raw.summary || raw.notes));
+
+  const attendeesRaw = raw.attendees ?? raw.participants ?? [];
+  const attendees: string[] = Array.isArray(attendeesRaw)
+    ? attendeesRaw
+        .map((a) =>
+          typeof a === "string"
+            ? a
+            : typeof a === "object" && a !== null
+              ? String(
+                  (a as Record<string, unknown>).name ??
+                    (a as Record<string, unknown>).email ??
+                    ""
+                )
+              : ""
+        )
+        .filter((s) => s.length > 0)
+    : [];
+
+  const transcript =
+    typeof raw.transcript === "string" && raw.transcript.trim().length > 0
+      ? raw.transcript.trim()
+      : null;
+  const summary =
+    typeof raw.summary === "string" && raw.summary.trim().length > 0
+      ? raw.summary.trim()
+      : null;
+  const notes =
+    typeof raw.notes === "string" && raw.notes.trim().length > 0
+      ? raw.notes.trim()
+      : typeof raw.content === "string" && raw.content.trim().length > 0
+        ? raw.content.trim()
+        : null;
+
+  return {
+    externalId,
+    title,
+    meetingDate,
+    startedAt: startedAt ? String(startedAt) : null,
+    endedAt: endedAt ? String(endedAt) : null,
+    hasEnded,
+    attendees,
+    summary,
+    notes,
+    transcript,
+    transcriptReady: Boolean(transcript || summary || notes),
+    hasMoreTranscript: Boolean(
+      raw.has_more ?? raw.hasMore ?? raw.next_cursor ?? raw.nextCursor
+    ),
+    calendarEventId: raw.calendar_event_id ? String(raw.calendar_event_id) : null,
+  };
+}
+
+export class WisprFlowMcpClient implements WisprMeetingProvider {
+  public readonly providerName = "wispr_flow" as const;
+  private readonly accessToken: string;
+  private readonly endpoint: string;
+
+  constructor(accessToken: string, endpoint: string = WISPR_FLOW_MCP_ENDPOINT) {
+    this.accessToken = accessToken;
+    this.endpoint = endpoint;
+  }
+
+  private async withClient<T>(fn: (client: Client) => Promise<T>): Promise<T> {
+    const client = new Client(
+      { name: "meetflow", version: "1.0.0" },
+      { capabilities: {} }
+    );
+    const transport = new StreamableHTTPClientTransport(new URL(this.endpoint), {
+      requestInit: {
+        headers: {
+          Authorization: `Bearer ${this.accessToken}`,
+        },
+      },
+    });
+
+    await client.connect(transport);
+    try {
+      return await fn(client);
+    } finally {
+      await client.close().catch(() => {});
+    }
+  }
+
+  private async callReadOnlyTool(
+    client: Client,
+    name: string,
+    args: Record<string, unknown>
+  ): Promise<unknown> {
+    assertReadOnlyTool(name);
+    const result = await client.callTool({ name, arguments: args });
+    return parseMcpToolContent(result);
+  }
+
+  /**
+   * Opens a live MCP session and lists available read-only tools to verify
+   * that the user's OAuth authorization is active and accepted by Wispr Flow.
+   */
+  async verifyConnection(): Promise<{
+    ok: boolean;
+    tools: string[];
+    error: string | null;
+  }> {
+    try {
+      const tools = await this.withClient(async (client) => {
+        const res = await client.listTools();
+        return res.tools
+          .map((t) => t.name)
+          .filter((name) => !isForbiddenMutationTool(name));
+      });
+      return { ok: true, tools, error: null };
+    } catch (err) {
+      return {
+        ok: false,
+        tools: [],
+        error:
+          err instanceof Error
+            ? err.message
+            : "Failed to connect to Wispr Flow MCP server.",
+      };
+    }
+  }
+
+  async listRecentMeetings(options?: {
+    sinceIso?: string;
+    limit?: number;
+  }): Promise<WisprRemoteMeeting[]> {
+    return this.withClient(async (client) => {
+      const { tools } = await client.listTools();
+      const readOnlyTools = tools.filter(
+        (t) => !isForbiddenMutationTool(t.name)
+      );
+      const listTool =
+        readOnlyTools.find((t) =>
+          /list.*meeting|get.*meetings|recent.*meeting|search.*meeting/i.test(
+            t.name
+          )
+        ) ||
+        readOnlyTools.find((t) => /meeting|note|calendar/i.test(t.name));
+
+      if (!listTool) {
+        throw new Error(
+          `No read-only meeting listing tool was advertised by Wispr Flow MCP (available tools: ${readOnlyTools.map((t) => t.name).join(", ") || "none"}).`
+        );
+      }
+
+      const schemaProps =
+        (listTool.inputSchema as { properties?: Record<string, unknown> } | undefined)
+          ?.properties ?? {};
+      const args: Record<string, unknown> = {};
+      if ("limit" in schemaProps) args.limit = options?.limit ?? 20;
+      if (options?.sinceIso && "since" in schemaProps) {
+        args.since = options.sinceIso;
+      }
+
+      const payload = await this.callReadOnlyTool(client, listTool.name, args);
+
+      const items: unknown[] = Array.isArray(payload)
+        ? payload
+        : payload && typeof payload === "object"
+          ? ((payload as Record<string, unknown>).meetings as unknown[]) ??
+            ((payload as Record<string, unknown>).notes as unknown[]) ??
+            ((payload as Record<string, unknown>).items as unknown[]) ??
+            ((payload as Record<string, unknown>).events as unknown[]) ??
+            ((payload as Record<string, unknown>).results as unknown[]) ??
+            []
+          : [];
+
+      return items
+        .filter(
+          (i): i is Record<string, unknown> =>
+            typeof i === "object" && i !== null
+        )
+        .map(normalizeRemoteMeeting)
+        .filter((m): m is WisprRemoteMeeting => m !== null);
+    });
+  }
+
+  /**
+   * Explicitly requests the full transcript for a meeting and handles paginated/partial responses.
+   */
+  async getFullTranscript(externalMeetingId: string): Promise<{
+    transcript: string | null;
+    summary: string | null;
+    notes: string | null;
+    attendees: string[];
+    pagesFetched: number;
+  }> {
+    return this.withClient(async (client) => {
+      const { tools } = await client.listTools();
+      const readOnlyTools = tools.filter(
+        (t) => !isForbiddenMutationTool(t.name)
+      );
+      const transcriptTool =
+        readOnlyTools.find((t) => /transcript/i.test(t.name)) ||
+        readOnlyTools.find((t) => /get.*meeting|meeting.*detail|note/i.test(t.name));
+
+      if (!transcriptTool) {
+        return {
+          transcript: null,
+          summary: null,
+          notes: null,
+          attendees: [],
+          pagesFetched: 0,
+        };
+      }
+
+      const schemaProps =
+        (
+          transcriptTool.inputSchema as
+            | { properties?: Record<string, unknown> }
+            | undefined
+        )?.properties ?? {};
+
+      const chunks: string[] = [];
+      let summary: string | null = null;
+      let notes: string | null = null;
+      let attendees: string[] = [];
+      let cursor: string | null = null;
+      let pagesFetched = 0;
+      const MAX_PAGES = 25;
+
+      while (pagesFetched < MAX_PAGES) {
+        const args: Record<string, unknown> = {};
+        if ("meeting_id" in schemaProps) args.meeting_id = externalMeetingId;
+        else if ("meetingId" in schemaProps) args.meetingId = externalMeetingId;
+        else if ("note_id" in schemaProps) args.note_id = externalMeetingId;
+        else args.id = externalMeetingId;
+
+        if ("include_full_transcript" in schemaProps) {
+          args.include_full_transcript = true;
+        }
+        if (cursor) {
+          if ("next_cursor" in schemaProps) args.next_cursor = cursor;
+          else if ("page_token" in schemaProps) args.page_token = cursor;
+          else args.cursor = cursor;
+        }
+
+        const page = await this.callReadOnlyTool(
+          client,
+          transcriptTool.name,
+          args
+        );
+        pagesFetched++;
+
+        if (typeof page === "string") {
+          if (page.trim()) chunks.push(page.trim());
+          break;
+        }
+
+        if (!page || typeof page !== "object") break;
+        const obj = page as Record<string, unknown>;
+
+        if (typeof obj.transcript === "string" && obj.transcript.trim()) {
+          chunks.push(obj.transcript.trim());
+        } else if (Array.isArray(obj.segments)) {
+          const formatted = obj.segments
+            .map((seg) => {
+              if (typeof seg === "string") return seg;
+              if (seg && typeof seg === "object") {
+                const s = seg as Record<string, unknown>;
+                const speaker = s.speaker ? `${String(s.speaker)}: ` : "";
+                return `${speaker}${String(s.text ?? s.content ?? "")}`.trim();
+              }
+              return "";
+            })
+            .filter(Boolean)
+            .join("\n");
+          if (formatted) chunks.push(formatted);
+        }
+
+        if (!summary && typeof obj.summary === "string") summary = obj.summary;
+        if (!notes && typeof obj.notes === "string") notes = obj.notes;
+        if (attendees.length === 0 && Array.isArray(obj.attendees)) {
+          attendees = obj.attendees.map((a) => String(a)).filter(Boolean);
+        }
+
+        const nextCursor =
+          (typeof obj.next_cursor === "string" && obj.next_cursor) ||
+          (typeof obj.nextCursor === "string" && obj.nextCursor) ||
+          (typeof obj.nextPageToken === "string" && obj.nextPageToken) ||
+          null;
+
+        if (!nextCursor || nextCursor === cursor) break;
+        cursor = nextCursor;
+      }
+
+      return {
+        transcript: chunks.length > 0 ? chunks.join("\n") : null,
+        summary,
+        notes,
+        attendees,
+        pagesFetched,
+      };
+    });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Fixture Provider (used exclusively in automated Vitest unit tests)
+// ---------------------------------------------------------------------------
+
+export function createDemoWisprProvider(
+  customMeetings?: WisprRemoteMeeting[]
+): WisprMeetingProvider {
+  const defaultMeetings: WisprRemoteMeeting[] = customMeetings ?? [];
+
+  return {
+    providerName: "wispr_flow_demo",
+    async listRecentMeetings() {
+      return defaultMeetings;
+    },
+    async getFullTranscript(externalMeetingId: string) {
+      const found = defaultMeetings.find(
+        (m) => m.externalId === externalMeetingId
+      );
+      return {
+        transcript: found?.transcript ?? null,
+        summary: found?.summary ?? null,
+        notes: found?.notes ?? null,
+        attendees: found?.attendees ?? [],
+        pagesFetched: found?.transcript ? 1 : 0,
+      };
+    },
+  };
+}

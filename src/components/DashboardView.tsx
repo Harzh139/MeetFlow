@@ -24,19 +24,34 @@ import { TaskEditModal } from "@/components/TaskEditModal";
 
 type DashboardFilter =
   | "all"
+  | "today"
+  | "upcoming"
   | "pending"
   | "overdue"
   | "completed"
   | "mine"
   | "other"
-  | "carried";
+  | "carried"
+  | "awaiting_confirmation";
 
 interface DashboardViewProps {
   tasks: TaskRecord[];
   today: string;
+  userIdentity: string;
   meetingsCount: number;
   rollingOver: boolean;
   onRunRollover: () => Promise<void>;
+  onCreateTask: (payload: {
+    title: string;
+    description: string;
+    assignedPerson: string | null;
+    priority: TaskPriority;
+    scheduledDate: string;
+    explicitDeadline: string | null;
+    notes?: string;
+    disableRollover?: boolean;
+    fixedDate?: boolean;
+  }) => Promise<void>;
   onUpdateTask: (
     taskId: string,
     patch: Partial<TaskRecord>
@@ -62,9 +77,11 @@ const CONFIDENCE_STYLES = {
 export function DashboardView({
   tasks,
   today,
+  userIdentity,
   meetingsCount,
   rollingOver,
   onRunRollover,
+  onCreateTask,
   onUpdateTask,
   onDeleteTask,
   onOpenAnalyze,
@@ -72,9 +89,39 @@ export function DashboardView({
 }: DashboardViewProps) {
   const [filter, setFilter] = useState<DashboardFilter>("all");
   const [priorityFilter, setPriorityFilter] = useState<string>("all");
+  const [ownerFilter, setOwnerFilter] = useState<string>("all");
+  const [meetingFilter, setMeetingFilter] = useState<string>("all");
+  const [dateFilter, setDateFilter] = useState<string>("");
   const [search, setSearch] = useState("");
   const [editingTask, setEditingTask] = useState<TaskRecord | null>(null);
   const [expandedQuoteId, setExpandedQuoteId] = useState<string | null>(null);
+  const [showNewTaskForm, setShowNewTaskForm] = useState(false);
+  const [newTitle, setNewTitle] = useState("");
+  const [newDesc, setNewDesc] = useState("");
+  const [newOwner, setNewOwner] = useState(userIdentity);
+  const [newPriority, setNewPriority] = useState<TaskPriority>("medium");
+  const [newScheduledDate, setNewScheduledDate] = useState(today);
+  const [newExplicitDeadline, setNewExplicitDeadline] = useState("");
+  const [newNotes, setNewNotes] = useState("");
+  const [creatingTask, setCreatingTask] = useState(false);
+
+  const uniqueOwners = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          tasks
+            .map((t) => t.assignedPerson?.trim())
+            .filter((o): o is string => Boolean(o))
+        )
+      ).sort(),
+    [tasks]
+  );
+
+  const uniqueMeetings = useMemo(
+    () =>
+      Array.from(new Set(tasks.map((t) => t.sourceMeeting).filter(Boolean))).sort(),
+    [tasks]
+  );
 
   const metrics = useMemo(() => {
     let pending = 0;
@@ -82,12 +129,18 @@ export function DashboardView({
     let overdue = 0;
     let carried = 0;
     let rolloverEligible = 0;
+    let todayCount = 0;
+    let upcomingCount = 0;
+    let awaitingConfirmation = 0;
 
     for (const task of tasks) {
       if (task.status === "completed") {
         completed++;
       } else {
         pending++;
+        if (task.scheduledDate === today) todayCount++;
+        if (task.scheduledDate > today) upcomingCount++;
+        if (!task.confirmed) awaitingConfirmation++;
       }
       if (isTaskOverdue(task, today)) {
         overdue++;
@@ -100,13 +153,25 @@ export function DashboardView({
       }
     }
 
-    return { pending, completed, overdue, carried, rolloverEligible };
+    return {
+      pending,
+      completed,
+      overdue,
+      carried,
+      rolloverEligible,
+      todayCount,
+      upcomingCount,
+      awaitingConfirmation,
+    };
   }, [tasks, today]);
 
   const filteredTasks = useMemo(() => {
     const query = search.trim().toLowerCase();
     return tasks
       .filter((task) => {
+        if (filter === "today" && (task.status === "completed" || task.scheduledDate !== today)) return false;
+        if (filter === "upcoming" && (task.status === "completed" || task.scheduledDate <= today)) return false;
+        if (filter === "awaiting_confirmation" && (task.status === "completed" || task.confirmed)) return false;
         if (filter === "pending" && task.status === "completed") return false;
         if (filter === "completed" && task.status !== "completed") return false;
         if (filter === "overdue" && !isTaskOverdue(task, today)) return false;
@@ -121,10 +186,24 @@ export function DashboardView({
         if (priorityFilter !== "all" && task.priority !== priorityFilter) {
           return false;
         }
+        if (ownerFilter !== "all") {
+          if (ownerFilter === "__unassigned__") {
+            if (task.assignedPerson) return false;
+          } else if (task.assignedPerson !== ownerFilter) {
+            return false;
+          }
+        }
+        if (meetingFilter !== "all" && task.sourceMeeting !== meetingFilter) {
+          return false;
+        }
+        if (dateFilter && task.scheduledDate !== dateFilter && task.explicitDeadline !== dateFilter) {
+          return false;
+        }
         if (query) {
           const hay = [
             task.title,
             task.description,
+            task.notes ?? "",
             task.assignedPerson ?? "",
             task.sourceMeeting,
             task.supportingContext,
@@ -155,7 +234,31 @@ export function DashboardView({
         }
         return b.carryForwardCount - a.carryForwardCount;
       });
-  }, [tasks, filter, priorityFilter, search, today]);
+  }, [tasks, filter, priorityFilter, ownerFilter, meetingFilter, dateFilter, search, today]);
+
+  async function handleCreateManualTask(e: React.FormEvent) {
+    e.preventDefault();
+    if (!newTitle.trim()) return;
+    setCreatingTask(true);
+    try {
+      await onCreateTask({
+        title: newTitle.trim(),
+        description: newDesc.trim() || newTitle.trim(),
+        assignedPerson: newOwner.trim() || null,
+        priority: newPriority,
+        scheduledDate: newScheduledDate || today,
+        explicitDeadline: newExplicitDeadline.trim() || null,
+        notes: newNotes.trim(),
+      });
+      setNewTitle("");
+      setNewDesc("");
+      setNewExplicitDeadline("");
+      setNewNotes("");
+      setShowNewTaskForm(false);
+    } finally {
+      setCreatingTask(false);
+    }
+  }
 
   async function toggleComplete(task: TaskRecord) {
     const nextStatus: TaskStatus =
@@ -198,14 +301,119 @@ export function DashboardView({
 
           <button
             type="button"
+            onClick={() => setShowNewTaskForm((v) => !v)}
+            className="inline-flex items-center gap-2 rounded-xl border border-indigo-200 bg-indigo-50 px-3.5 py-2 text-sm font-semibold text-indigo-700 transition hover:bg-indigo-100"
+          >
+            <Plus className="h-4 w-4" />
+            New Task
+          </button>
+
+          <button
+            type="button"
             onClick={onOpenAnalyze}
             className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-700"
           >
-            <Plus className="h-4 w-4" />
+            <Sparkles className="h-4 w-4" />
             Analyze Transcript
           </button>
         </div>
       </div>
+
+      {/* Manual Task Creation Form */}
+      {showNewTaskForm && (
+        <form
+          onSubmit={handleCreateManualTask}
+          className="rounded-2xl border border-indigo-200 bg-white p-4 shadow-2xs"
+        >
+          <div className="mb-3 text-sm font-semibold text-slate-900">
+            Create Manual Task
+          </div>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            <input
+              type="text"
+              required
+              placeholder="Task title"
+              value={newTitle}
+              onChange={(e) => setNewTitle(e.target.value)}
+              className="rounded-lg border border-slate-200 px-3 py-2 text-sm sm:col-span-2 focus:border-indigo-500 focus:outline-none"
+            />
+            <input
+              type="text"
+              placeholder="Owner"
+              value={newOwner}
+              onChange={(e) => setNewOwner(e.target.value)}
+              className="rounded-lg border border-slate-200 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
+            />
+            <input
+              type="text"
+              placeholder="Description (optional)"
+              value={newDesc}
+              onChange={(e) => setNewDesc(e.target.value)}
+              className="rounded-lg border border-slate-200 px-3 py-2 text-sm sm:col-span-2 focus:border-indigo-500 focus:outline-none"
+            />
+            <select
+              value={newPriority}
+              onChange={(e) => setNewPriority(e.target.value as TaskPriority)}
+              className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
+            >
+              <option value="urgent">Urgent Priority</option>
+              <option value="high">High Priority</option>
+              <option value="medium">Medium Priority</option>
+              <option value="low">Low Priority</option>
+            </select>
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-slate-500">
+                Scheduled Date
+              </label>
+              <input
+                type="date"
+                value={newScheduledDate}
+                onChange={(e) => setNewScheduledDate(e.target.value)}
+                className="w-full rounded-lg border border-slate-200 px-3 py-1.5 text-sm focus:border-indigo-500 focus:outline-none"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-slate-500">
+                Explicit Deadline (leave blank if none)
+              </label>
+              <input
+                type="date"
+                value={newExplicitDeadline}
+                onChange={(e) => setNewExplicitDeadline(e.target.value)}
+                className="w-full rounded-lg border border-slate-200 px-3 py-1.5 text-sm focus:border-indigo-500 focus:outline-none"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-slate-500">
+                Notes
+              </label>
+              <input
+                type="text"
+                placeholder="Optional notes..."
+                value={newNotes}
+                onChange={(e) => setNewNotes(e.target.value)}
+                className="w-full rounded-lg border border-slate-200 px-3 py-1.5 text-sm focus:border-indigo-500 focus:outline-none"
+              />
+            </div>
+          </div>
+          <div className="mt-3 flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setShowNewTaskForm(false)}
+              className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={creatingTask}
+              className="rounded-lg bg-indigo-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+            >
+              {creatingTask ? "Creating..." : "Create Task"}
+            </button>
+          </div>
+        </form>
+      )}
 
       {/* Rollover Alert Banner if unfinished tasks from previous days exist */}
       {metrics.rolloverEligible > 0 && (
@@ -337,12 +545,16 @@ export function DashboardView({
           {(
             [
               ["all", `All (${tasks.length})`],
+              ["today", `Today (${metrics.todayCount})`],
+              ["upcoming", `Upcoming (${metrics.upcomingCount})`],
               ["pending", `Pending (${metrics.pending})`],
               ["overdue", `Overdue (${metrics.overdue})`],
+              ["carried", `Carried Over (${metrics.carried})`],
+              [
+                "awaiting_confirmation",
+                `Awaiting Confirmation (${metrics.awaitingConfirmation})`,
+              ],
               ["completed", `Completed (${metrics.completed})`],
-              ["mine", "Assigned to Me"],
-              ["other", "Others"],
-              ["carried", "Carried Forward"],
             ] as const
           ).map(([key, label]) => (
             <button
@@ -384,6 +596,52 @@ export function DashboardView({
             <option value="medium">Medium</option>
             <option value="low">Low</option>
           </select>
+
+          <select
+            value={ownerFilter}
+            onChange={(e) => setOwnerFilter(e.target.value)}
+            aria-label="Filter by owner"
+            className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700 focus:border-indigo-400 focus:bg-white focus:outline-none"
+          >
+            <option value="all">All Owners</option>
+            <option value="__unassigned__">Unassigned</option>
+            {uniqueOwners.map((owner) => (
+              <option key={owner} value={owner}>
+                {owner}
+              </option>
+            ))}
+          </select>
+
+          <select
+            value={meetingFilter}
+            onChange={(e) => setMeetingFilter(e.target.value)}
+            aria-label="Filter by meeting"
+            className="max-w-[170px] rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700 focus:border-indigo-400 focus:bg-white focus:outline-none"
+          >
+            <option value="all">All Meetings</option>
+            {uniqueMeetings.map((m) => (
+              <option key={m} value={m}>
+                {m}
+              </option>
+            ))}
+          </select>
+
+          <input
+            type="date"
+            value={dateFilter}
+            onChange={(e) => setDateFilter(e.target.value)}
+            aria-label="Filter by date"
+            className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700 focus:border-indigo-400 focus:bg-white focus:outline-none"
+          />
+          {dateFilter && (
+            <button
+              type="button"
+              onClick={() => setDateFilter("")}
+              className="text-xs font-medium text-indigo-600 hover:underline"
+            >
+              Clear date
+            </button>
+          )}
         </div>
       </div>
 
@@ -395,8 +653,8 @@ export function DashboardView({
             No matching tasks found
           </h3>
           <p className="mt-1 text-sm text-slate-500">
-            Adjust your filters or import a new meeting transcript to extract
-            actionable tasks with Gemini 4 Hydrogen.
+            Adjust your filters, create a manual task, or import a meeting
+            transcript to extract actionable tasks with Gemini.
           </p>
           <button
             type="button"
@@ -461,9 +719,31 @@ export function DashboardView({
                         >
                           {task.description}
                         </p>
+                        {task.notes && task.notes.trim().length > 0 && (
+                          <p className="mt-1.5 rounded-lg bg-indigo-50/50 px-2.5 py-1 text-xs text-slate-700">
+                            <span className="font-semibold text-indigo-700">Note:</span>{" "}
+                            {task.notes}
+                          </p>
+                        )}
                       </div>
 
                       <div className="flex shrink-0 items-center gap-1">
+                        {!task.confirmed && !isDone && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onUpdateTask(task.id, {
+                                confirmed: true,
+                                assignmentType: "explicit",
+                                assignmentConfidence: "high",
+                              })
+                            }
+                            className="rounded-lg border border-emerald-200 bg-emerald-50 px-2 py-1 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-100"
+                            title="Confirm task ownership"
+                          >
+                            Confirm
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => setEditingTask(task)}
@@ -496,6 +776,24 @@ export function DashboardView({
                       <span className="inline-flex items-center rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 font-medium capitalize text-slate-700">
                         {task.status.replace("_", " ")}
                       </span>
+
+                      {!task.confirmed && !isDone && (
+                        <span className="inline-flex items-center rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 font-semibold text-amber-800">
+                          Awaiting Confirmation
+                        </span>
+                      )}
+
+                      {task.disableRollover && (
+                        <span className="inline-flex items-center rounded-md border border-slate-200 bg-slate-100 px-2 py-0.5 font-medium text-slate-600">
+                          Rollover Disabled
+                        </span>
+                      )}
+
+                      {task.fixedDate && (
+                        <span className="inline-flex items-center rounded-md border border-sky-200 bg-sky-50 px-2 py-0.5 font-medium text-sky-700">
+                          Fixed Date
+                        </span>
+                      )}
 
                       {/* Owner + Involved + Confidence */}
                       <span className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-0.5 font-medium text-slate-700">

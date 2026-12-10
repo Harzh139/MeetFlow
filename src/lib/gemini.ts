@@ -15,8 +15,8 @@ import type {
   MeetingAnalysis,
 } from "@/types/meetflow";
 
-export const DEFAULT_GEMINI_MODEL = "gemini-4-hydrogen";
-export const DEFAULT_GEMINI_FALLBACK_MODEL = "gemini-3.8-flash";
+export const DEFAULT_GEMINI_MODEL = "gemini-3.8-flash";
+export const DEFAULT_GEMINI_FALLBACK_MODEL = "gemini-3.7-flash";
 
 /** Max retries on the same model for transient errors (so up to 3 calls per model). */
 export const MAX_RETRIES_PER_MODEL = 2;
@@ -58,13 +58,15 @@ function buildSystemInstruction(userIdentity: string, meetingDate: string): stri
     "3. Only populate explicitDeadline (due_date) when a specific deadline is explicitly stated or clearly established in the meeting. If no deadline is mentioned, BOTH explicitDeadline and explicitDeadlineRaw MUST be null.",
     `4. Relative deadlines such as "tomorrow", "next Monday", and "by Friday" MUST be resolved strictly using the meeting date (${meetingDateLabel}), NEVER the current date. Always copy the exact spoken deadline phrase into explicitDeadlineRaw.`,
     "5. Distinguish clearly between the primary task owner (assignedPerson) and other people involved in completing, reviewing, or collaborating on the task (involvedPeople). Do NOT assign someone as the owner just because they are involved or mentioned.",
-    "6. For ambiguous ownership (e.g., multiple possible owners, 'we should', or unclear handoff), set assignmentType to 'unclear', assignmentConfidence to 'low', and place the item in suggestedActions so the user can confirm.",
+    "6. Use assignmentType accurately: 'explicit' if directly assigned or accepted, 'strongly_inferred' if strongly implied by role/context without confirmation, 'suggested' for recommended follow-ups, 'unclear' if ownership is ambiguous, 'unassigned' if no owner was named. Only 'explicit' items belong in myActionItems or otherActionItems; place 'strongly_inferred', 'suggested', 'unclear', and 'unassigned' items in suggestedActions so the user can confirm.",
     "7. NEVER increase assignmentConfidence simply because a person's name appears in the discussion. Only mark assignmentConfidence as 'high' when the owner explicitly commits or is directly and unambiguously assigned.",
     "8. Keep explicit commitments (myActionItems and otherActionItems) strictly separate from suggestions, ideas, and tentative follow-ups (suggestedActions).",
     `9. Categorize explicitly committed tasks owned by "${userIdentity}" (or matching aliases of "${userIdentity}") under myActionItems.`,
     "10. Categorize explicitly committed tasks owned by another named participant under otherActionItems.",
-    "11. Every extracted task, decision, and blocker MUST include a verbatim or near-verbatim supportingContext quote from the transcript.",
-    "12. Produce a crisp executiveSummary and a shareable Markdown followUpReport.",
+    "11. For decisions, classify each decision's status as 'finalized' or 'pending_approval' and include rationale when stated.",
+    "12. Extract followUps (promises, future discussions, expected deliverables) and explicit commitments (promises like 'I will finish this tomorrow' or 'I'll share the prompt by Friday'). NEVER treat hypothetical statements, 'maybe', or suggestions as commitments.",
+    "13. Every extracted task, decision, blocker, follow-up, and commitment MUST include a verbatim or near-verbatim supportingContext quote from the transcript.",
+    "14. Produce a crisp executiveSummary, meetingObjective, and a shareable Markdown followUpReport.",
   ].join("\n");
 }
 
@@ -108,8 +110,18 @@ function sanitizeTasks(
     }
 
     let assignmentConfidence = task.assignmentConfidence ?? "medium";
-    if (!owner || assignmentType === "unclear" || assignmentType === "unassigned") {
+    if (
+      !owner ||
+      assignmentType === "unclear" ||
+      assignmentType === "unassigned" ||
+      assignmentType === "suggested"
+    ) {
       assignmentConfidence = "low";
+    } else if (
+      assignmentType === "strongly_inferred" &&
+      assignmentConfidence === "high"
+    ) {
+      assignmentConfidence = "medium";
     }
 
     return {
@@ -130,8 +142,43 @@ function normalizeAnalysis(
   meetingTitle: string,
   meetingDate: string
 ): MeetingAnalysis {
+  const sanitizedCommitments = (analysis.commitments ?? [])
+    .filter((c) => {
+      // Guardrail: never treat hypothetical statements as promises
+      const lower = `${c.commitment} ${c.supportingContext}`.toLowerCase();
+      if (
+        /\b(maybe|perhaps|might|could possibly|if we want|hypothetical|what if)\b/.test(
+          lower
+        ) &&
+        !/\b(i will|i'll|will definitely|promise|commit)\b/.test(lower)
+      ) {
+        return false;
+      }
+      return true;
+    })
+    .map((c) => {
+      const raw = c.expectedDeadlineRaw?.trim() || null;
+      let resolved: string | null = null;
+      if (raw) {
+        const det = resolveDeadlineFromMeetingDate(raw, meetingDate);
+        resolved = det.dueDate ?? c.expectedDeadline?.trim() ?? null;
+      }
+      return {
+        ...c,
+        expectedDeadline: resolved,
+        expectedDeadlineRaw: resolved ? raw : null,
+      };
+    });
+
   return {
     ...analysis,
+    meetingObjective: analysis.meetingObjective ?? "",
+    decisions: (analysis.decisions ?? []).map((d) => ({
+      ...d,
+      status: d.status ?? "finalized",
+    })),
+    followUps: analysis.followUps ?? [],
+    commitments: sanitizedCommitments,
     myActionItems: sanitizeTasks(
       analysis.myActionItems,
       meetingTitle,
@@ -554,9 +601,14 @@ export async function analyzeMeetingTranscript(params: {
   participants: string[];
   transcript: string;
   forceMock?: boolean;
+  primaryModel?: string;
+  fallbackModel?: string | null;
 }): Promise<AnalyzeResponsePayload> {
-  const configuredModel = getConfiguredGeminiModel();
-  const fallbackModel = getConfiguredFallbackModel();
+  const configuredModel = params.primaryModel?.trim() || getConfiguredGeminiModel();
+  const fallbackModel =
+    params.fallbackModel !== undefined
+      ? params.fallbackModel
+      : getConfiguredFallbackModel();
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   const shouldUseMock =
     Boolean(params.forceMock) || isMockModeForced() || !apiKey;
@@ -587,7 +639,10 @@ export async function analyzeMeetingTranscript(params: {
     };
   }
 
-  const result = await analyzeWithFallback(params, createSdkGenerateFn(apiKey!));
+  const result = await analyzeWithFallback(params, createSdkGenerateFn(apiKey!), {
+    primaryModel: configuredModel,
+    fallbackModel,
+  });
 
   return {
     analysis: result.analysis,
@@ -599,4 +654,81 @@ export async function analyzeMeetingTranscript(params: {
     isMock: false,
     analyzedAt: new Date().toISOString(),
   };
+}
+
+/**
+ * Generic resilient Gemini call with primary -> fallback model retry for
+ * Meeting Memory Q&A and Weekly Productivity Review.
+ */
+export async function generateGeminiTextWithFallback(params: {
+  contents: string;
+  systemInstruction: string;
+  responseSchema?: import("@google/genai").Schema;
+  primaryModel?: string;
+  fallbackModel?: string | null;
+}): Promise<{ text: string; modelUsed: string; fallbackUsed: boolean }> {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey) {
+    throw new GeminiAnalysisError("GEMINI_API_KEY is not configured.", 401, false);
+  }
+
+  const ai = new GoogleGenAI({ apiKey });
+  const primary = params.primaryModel?.trim() || getConfiguredGeminiModel();
+  const fallback =
+    params.fallbackModel !== undefined
+      ? params.fallbackModel
+      : getConfiguredFallbackModel();
+  const models = fallback && fallback !== primary ? [primary, fallback] : [primary];
+
+  let lastErr: unknown = null;
+  for (let mIdx = 0; mIdx < models.length; mIdx++) {
+    const model = models[mIdx];
+    for (let attempt = 0; attempt <= 1; attempt++) {
+      try {
+        const res = await ai.models.generateContent({
+          model,
+          contents: params.contents,
+          config: {
+            systemInstruction: params.systemInstruction,
+            temperature: 0.2,
+            ...(params.responseSchema
+              ? {
+                  responseMimeType: "application/json",
+                  responseSchema: params.responseSchema,
+                }
+              : {}),
+          },
+        });
+        if (res.text && res.text.trim()) {
+          return {
+            text: res.text.trim(),
+            modelUsed: model,
+            fallbackUsed: mIdx > 0,
+          };
+        }
+      } catch (err) {
+        lastErr = err;
+        const classified = classifyGeminiError(err, model);
+        if (classified.kind !== "transient") {
+          throw new GeminiAnalysisError(
+            classified.userMessage,
+            classified.status ?? 502,
+            false
+          );
+        }
+        if (attempt === 0) {
+          await defaultRetryOptions.sleep(
+            computeBackoffDelay(attempt, defaultRetryOptions)
+          );
+        }
+      }
+    }
+  }
+
+  const classified = classifyGeminiError(lastErr, models[models.length - 1]);
+  throw new GeminiAnalysisError(
+    classified.userMessage,
+    classified.status ?? 503,
+    true
+  );
 }

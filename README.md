@@ -1,45 +1,71 @@
-# MeetFlow — AI Meeting-to-Action Manager
+# MeetFlow — AI Meeting Intelligence & Personal Execution Platform
 
-MeetFlow transforms raw meeting transcripts into structured summaries, decisions, blockers, unresolved questions, concise follow-up reports, and tracked action items using **Google Gemini 4 Hydrogen** (`gemini-4-hydrogen`) and the official `@google/genai` TypeScript SDK.
+MeetFlow transforms meetings into structured intelligence, verified personal commitments, tracked action items, searchable Meeting Memory, and weekly productivity insights powered by **Google Gemini** (`gemini-3.8-flash` primary, `gemini-3.7-flash` fallback) and the official **Wispr Flow Remote MCP** integration.
 
 ## Tech Stack
-- **Next.js 15 (App Router) + TypeScript**
-- **Tailwind CSS v4**
-- **Google Gemini API (`@google/genai`)** with structured JSON output (`responseMimeType: "application/json"` + `responseSchema`)
-- **Zod** for strict runtime JSON schema validation
-- **Supabase** (optional persistent storage backend; defaults seamlessly to local `.data/meetflow-db.json` for zero-config MVP)
+- **Frontend**: Next.js 15 (App Router), TypeScript, Tailwind CSS v4, Lucide Icons
+- **Backend**: Next.js Server-Side API Routes
+- **Database**: Supabase / PostgreSQL (with automatic zero-config fallback to `.data/meetflow-db.json` for local development)
+- **AI**: Google Gemini API via `@google/genai` with structured JSON output (`responseSchema`) + Zod validation + exponential backoff & fallback
+- **MCP**: Official `@modelcontextprotocol/sdk` (`Client` + `StreamableHTTPClientTransport`) for read-only Wispr Flow integration
 
-## Environment Configuration
-
-Copy `.env.example` to `.env.local`:
+## Installation
 
 ```bash
-GEMINI_API_KEY=your_gemini_api_key_here
-GEMINI_MODEL=gemini-4-hydrogen
-GEMINI_FALLBACK_MODEL=gemini-3.8-flash
-MOCK_AI=false
-
-# Optional Supabase persistence (run supabase/schema.sql in your project)
-NEXT_PUBLIC_SUPABASE_URL=
-SUPABASE_SERVICE_ROLE_KEY=
+npm install
+cp .env.example .env.local
 ```
 
-- All Gemini calls run strictly **server-side** in `POST /api/analyze` — `GEMINI_API_KEY` is never exposed to frontend code.
-- If `GEMINI_API_KEY` is omitted (or `MOCK_AI=true`), MeetFlow automatically runs in grounded **Mock Mode**, extracting real quotes, speakers, decisions, blockers, and tasks directly from the submitted transcript and validating against the exact same JSON schema.
+## Environment Variables
 
-## Core Features
-1. **Action Dashboard**: Pending, overdue, completed, and carried-forward task metrics with filtering, search, quick status toggling, inline editing, and transcript context previews.
-2. **Meeting Transcript Import**: Paste transcripts, upload `.txt`/`.md`/`.vtt`/`.srt` files, or load sample transcripts.
-3. **Gemini 4 Hydrogen AI Analysis**: Generates Executive Summary, Concise Follow-Up Report, Discussion Points, Decisions, Blockers, My Action Items, Others' Action Items, Suggested Actions requiring confirmation, and Unresolved Questions.
-4. **Editable Task Review Before Saving**: Edit every task field, confirm suggested actions, and catch duplicates before committing.
-5. **Meeting History**: Browse past analyzed meetings, copy Markdown follow-up reports, inspect linked tasks, and view raw transcripts.
-6. **Daily Rollover & Carry-Forward Tracking**: Automatically or manually rolls unfinished tasks from prior days onto today, tracks `carryForwardCount` and `rolloverHistory`, and **strictly preserves explicit deadlines**.
-7. **Duplicate Prevention**: Detects and prevents duplicate active tasks both in the review workbench and on the server.
+Edit `.env.local` (never commit secrets; never prefix API keys or OAuth secrets with `NEXT_PUBLIC_`):
 
-## Scripts
+| Variable | Required | Default | Description |
+| --- | --- | --- | --- |
+| `GEMINI_API_KEY` | Recommended | — | Google Gemini API key (server-side only). If omitted, runs in grounded Mock Mode. |
+| `GEMINI_MODEL` | No | `gemini-3.8-flash` | Primary Gemini model ID. |
+| `GEMINI_FALLBACK_MODEL` | No | `gemini-3.7-flash` | Fallback Gemini model ID used on transient 503/5xx/429 failures. |
+| `MOCK_AI` | No | `false` | Set `true` to force local grounded mock analysis. |
+| `NEXT_PUBLIC_APP_URL` | No | `http://localhost:3000` | Base URL for OAuth callback redirects. |
+| `NEXT_PUBLIC_SUPABASE_URL` | Optional | — | Supabase project URL. |
+| `SUPABASE_SERVICE_ROLE_KEY` | Optional | — | Server-side Supabase service role key. |
+| `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Optional | — | Supabase anon key. |
+| `WISPR_FLOW_MCP_URL` | No | `https://api.wisprflow.ai/connect/mcp` | Official Wispr Flow remote MCP endpoint (no trailing slash). |
+| `WISPR_TOKEN_ENCRYPTION_KEY` | Recommended | — | Server-side secret used for AES-256-GCM encryption of stored OAuth tokens. |
+
+## Supabase Setup
+
+1. Create a Supabase project and copy `NEXT_PUBLIC_SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, and `NEXT_PUBLIC_SUPABASE_ANON_KEY` into `.env.local`.
+2. Run the SQL migration [`supabase/migrations/001_full_meetflow_schema.sql`](supabase/migrations/001_full_meetflow_schema.sql) (or [`supabase/schema.sql`](supabase/schema.sql)) in the Supabase SQL Editor.
+3. This creates all 10 tables (`meetings`, `meeting_transcripts`, `meeting_summaries`, `meeting_decisions`, `tasks`, `commitments`, `task_history`, `sync_history`, `user_settings`, `oauth_connections`) with foreign keys, indexes, unique constraints, and Row Level Security (RLS) policies.
+
+## Gemini API Setup
+
+1. Obtain an API key from [Google AI Studio](https://aistudio.google.com/).
+2. Set `GEMINI_API_KEY` in `.env.local`.
+3. Optionally customize `GEMINI_MODEL` (`gemini-3.8-flash`) and `GEMINI_FALLBACK_MODEL` (`gemini-3.7-flash`) in `.env.local` or in the in-app **Settings** page.
+
+## Wispr Flow MCP OAuth Setup
+
+MeetFlow connects directly to Wispr Flow's official remote MCP endpoint (`https://api.wisprflow.ai/connect/mcp`) using `@modelcontextprotocol/sdk` (`Client` + `StreamableHTTPClientTransport`). **No API key, client ID, or client secret is required**:
+
+1. Open **Settings → Wispr Flow Remote MCP Integration** and click **Connect Wispr Flow**.
+2. MeetFlow queries `https://api.wisprflow.ai/connect/mcp`, reads its `WWW-Authenticate` challenge (`resource_metadata` + `openid offline_access` scopes), fetches RFC 9728 / RFC 8414 metadata (`https://mcp-auth.wisprflow.com`), registers a public PKCE (`S256`) client via Wispr Flow's advertised `/oauth2/register` endpoint, and redirects your browser to sign in with your Wispr Flow account (Google, Apple, Microsoft, or SSO).
+3. After sign-in, MeetFlow exchanges the code for session tokens, encrypts them server-side with AES-256-GCM, and verifies the live MCP session by listing read-only tools.
+4. Click **Test Connection** to verify live tool access and meeting retrieval, **Sync Meetings** to import new ended meetings, or **Disconnect** to revoke tokens via `/oauth2/revoke`.
+5. **Read-Only Guarantee**: MeetFlow blocks any mutating MCP tool calls and never creates, edits, or deletes data inside Wispr Flow.
+
+## Running the Application
+
 ```bash
-npm run dev     # Start development server
-npm test        # Run Vitest unit tests
-npm run build   # Typecheck and build for production
+npm run dev     # Start Next.js development server on http://localhost:3000
+npm run build   # Typecheck and build production bundle
 npm run start   # Run production server
+```
+
+## Running Tests
+
+```bash
+npm test        # Run full Vitest unit & integration test suite
+npm run test:watch
 ```
