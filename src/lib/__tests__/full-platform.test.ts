@@ -692,13 +692,65 @@ describe("MeetFlow Full Platform Test Suite", () => {
     );
     expect(parsedPage.attendees).toEqual(["Harsh", "chandan@example.com"]);
 
-    // 3. Verify markdown/text search_meetings parsing
+    // 3. Verify markdown/text, table, and nested JSON search_meetings parsing
     const mdMeetings = extractMeetingsFromPayload(
-      "## Weekly Product Sync\nmeeting_id: wispr-md-1\nDate: 2026-12-09T10:00:00Z"
+      "## Weekly Product Sync\n- **Meeting ID:** `wispr-md-1`\n- Date: 2026-12-09T10:00:00Z\n\n## Design Review\n- Meeting ID: wispr-md-2\n- Date: Dec 10, 2026"
     );
-    expect(mdMeetings).toHaveLength(1);
+    expect(mdMeetings).toHaveLength(2);
     expect(mdMeetings[0].externalId).toBe("wispr-md-1");
+    expect(mdMeetings[0].title).toBe("Weekly Product Sync");
     expect(mdMeetings[0].hasEnded).toBe(true);
+    expect(mdMeetings[1].externalId).toBe("wispr-md-2");
+    expect(mdMeetings[1].title).toBe("Design Review");
+
+    const nestedJsonMeetings = extractMeetingsFromPayload({
+      data: {
+        meetings: [
+          {
+            meeting_id: "wispr-nested-1",
+            title: "Architecture Sync",
+          },
+        ],
+      },
+    });
+    expect(nestedJsonMeetings).toHaveLength(1);
+    expect(nestedJsonMeetings[0].externalId).toBe("wispr-nested-1");
+    expect(nestedJsonMeetings[0].hasEnded).toBe(true);
+
+    const tableMeetings = extractMeetingsFromPayload(
+      "| Meeting ID | Title | Date |\n| --- | --- | --- |\n| `wispr-tbl-1` | Standup | 2026-12-11 |"
+    );
+    expect(tableMeetings).toHaveLength(1);
+    expect(tableMeetings[0].externalId).toBe("wispr-tbl-1");
+    expect(tableMeetings[0].title).toBe("Standup");
+
+    const boolVtArgs = buildGetMeetingArgs({
+      externalMeetingId: "mtg-bool-1",
+      schemaProps: {
+        meeting_id: { type: "string" },
+        view_transcript: { type: "boolean" },
+        start_char: { type: "number" },
+      },
+      startChar: 500,
+      cursor: null,
+    });
+    expect(boolVtArgs).toEqual({
+      meeting_id: "mtg-bool-1",
+      view_transcript: true,
+      start_char: 500,
+    });
+
+    const nestedTranscript = parseTranscriptPage({
+      meeting: {
+        transcript: [
+          { speaker: "Harsh", text: "Let's ship the fix today." },
+          { speaker: "Priya", text: "Agreed!" },
+        ],
+      },
+    });
+    expect(nestedTranscript.transcriptChunk).toBe(
+      "Harsh: Let's ship the fix today.\nPriya: Agreed!"
+    );
 
     // 4. Verify syncMeetingsFromProvider calls getFullTranscript even when search_meetings
     //    returns transcript: null and transcriptReady: false

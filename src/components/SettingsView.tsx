@@ -80,6 +80,17 @@ export function SettingsView({
   const [testingWispr, setTestingWispr] = useState(false);
   const [wisprError, setWisprError] = useState<string | null>(null);
   const [wisprTestSummary, setWisprTestSummary] = useState<string | null>(null);
+  const [wisprDiagnostics, setWisprDiagnostics] = useState<{
+    toolName: string;
+    toolParams: string[];
+    requiredParams: string[];
+    attempts: Array<{
+      args: Record<string, unknown>;
+      parsedCount: number;
+      error: string | null;
+      rawPreview: string | null;
+    }>;
+  } | null>(null);
   const [syncing, setSyncing] = useState(false);
 
   useEffect(() => {
@@ -156,10 +167,12 @@ export function SettingsView({
     setTestingWispr(true);
     setWisprError(null);
     setWisprTestSummary(null);
+    setWisprDiagnostics(null);
     try {
       const res = await fetch("/api/wispr/test", { method: "POST" });
       const data = await res.json();
       if (data.status) setWisprStatus(data.status);
+      if (data.listDiagnostics) setWisprDiagnostics(data.listDiagnostics);
       if (!res.ok || !data.ok) {
         const msg = data.error || "Wispr Flow MCP connection test failed.";
         setWisprError(msg);
@@ -167,9 +180,13 @@ export function SettingsView({
         return;
       }
       const toolsCount = Array.isArray(data.tools) ? data.tools.length : 0;
+      const sampleNote =
+        Array.isArray(data.meetingSampleTitles) && data.meetingSampleTitles.length > 0
+          ? ` (${data.meetingSampleTitles.slice(0, 3).join(", ")})`
+          : "";
       const meetingsNote =
         typeof data.recentMeetingsCount === "number"
-          ? ` Found ${data.recentMeetingsCount} recent meeting(s).`
+          ? ` Found ${data.recentMeetingsCount} recent meeting(s)${sampleNote}.`
           : data.warning
             ? ` Note: ${data.warning}`
             : "";
@@ -217,8 +234,15 @@ export function SettingsView({
         return;
       }
       const rec = data.syncRecord as SyncHistoryRecord;
+      if (rec.errorMessage) {
+        setWisprError(rec.errorMessage);
+      }
+      const pendingNote =
+        rec.meetingsPendingTranscript > 0
+          ? `, ${rec.meetingsPendingTranscript} pending transcript`
+          : "";
       onToast(
-        `Sync complete: ${rec.meetingsProcessed} processed, ${rec.tasksCreated} tasks created, ${rec.meetingsSkippedDuplicate} skipped as duplicates.`,
+        `Sync complete: ${rec.meetingsChecked} checked, ${rec.meetingsProcessed} processed, ${rec.tasksCreated} tasks created, ${rec.meetingsSkippedDuplicate} skipped${pendingNote}.`,
         rec.status === "failed" ? "error" : "success"
       );
       await loadWisprAndSync();
@@ -488,6 +512,37 @@ export function SettingsView({
               {wisprTestSummary}
             </div>
           )}
+          {wisprDiagnostics && (
+            <details className="mt-3 rounded-xl border border-[var(--mf-border)] bg-[var(--mf-bg)] px-3.5 py-2.5 text-xs text-[var(--mf-text-secondary)]">
+              <summary className="cursor-pointer font-medium text-[var(--mf-text)]">
+                MCP Diagnostics ({wisprDiagnostics.toolName} · params:{" "}
+                {wisprDiagnostics.toolParams.join(", ") || "none"})
+              </summary>
+              <div className="mt-2 space-y-2 font-mono text-[11px]">
+                {wisprDiagnostics.attempts.map((a, idx) => (
+                  <div
+                    key={idx}
+                    className="rounded-lg border border-[var(--mf-border)] bg-[var(--mf-bg-subtle)] p-2"
+                  >
+                    <div>
+                      Attempt #{idx + 1}: args={JSON.stringify(a.args)} →{" "}
+                      <span className="font-semibold text-[var(--mf-text)]">
+                        {a.parsedCount} parsed
+                      </span>
+                    </div>
+                    {a.error && (
+                      <div className="mt-1 text-rose-300">Error: {a.error}</div>
+                    )}
+                    {a.rawPreview && (
+                      <div className="mt-1 break-all text-[var(--mf-text-muted)]">
+                        Preview: {a.rawPreview}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </details>
+          )}
           {wisprError && (
             <div className="mt-3 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2 text-xs text-rose-300">
               {wisprError}
@@ -507,7 +562,12 @@ export function SettingsView({
                   >
                     <span>
                       {new Date(h.startedAt).toLocaleString()} ·{" "}
-                      {h.meetingsProcessed} processed, {h.tasksCreated} tasks
+                      {h.meetingsChecked} checked, {h.meetingsProcessed} processed,{" "}
+                      {h.tasksCreated} tasks
+                      {h.meetingsPendingTranscript > 0
+                        ? `, ${h.meetingsPendingTranscript} pending`
+                        : ""}
+                      {h.errorMessage ? ` · ${h.errorMessage}` : ""}
                     </span>
                     <span
                       className={`rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase ${

@@ -73,39 +73,39 @@ export async function syncMeetingsFromProvider(params: {
 
       // 3. Always fetch full transcript via get_meeting when not already inlined or truncated.
       // Wispr Flow's search_meetings returns lightweight metadata without the transcript inline.
-      let fullTranscript = remote.transcript;
-      let summary = remote.summary;
-      let notes = remote.notes;
-      let attendees = remote.attendees;
-      let pagesFetched = fullTranscript ? 1 : 0;
-
-      if (!fullTranscript || remote.hasMoreTranscript) {
-        const fetched = await params.provider.getFullTranscript(remote.externalId);
-        if (fetched.transcript) fullTranscript = fetched.transcript;
-        if (fetched.summary && !summary) summary = fetched.summary;
-        if (fetched.notes && !notes) notes = fetched.notes;
-        if (fetched.attendees.length > 0 && attendees.length === 0) {
-          attendees = fetched.attendees;
-        }
-        pagesFetched = Math.max(pagesFetched, fetched.pagesFetched);
-      }
-
-      const analyzableText = [
-        fullTranscript,
-        !fullTranscript && summary ? `Summary:\n${summary}` : null,
-        !fullTranscript && notes ? `Notes:\n${notes}` : null,
-      ]
-        .filter((part): part is string => Boolean(part && part.trim().length > 0))
-        .join("\n\n")
-        .trim();
-
-      if (analyzableText.length < 30) {
-        pendingTranscriptIds.push(remote.externalId);
-        continue;
-      }
-
-      // 4. Analyze through Gemini (primary -> fallback) and persist
       try {
+        let fullTranscript = remote.transcript;
+        let summary = remote.summary;
+        let notes = remote.notes;
+        let attendees = remote.attendees;
+        let pagesFetched = fullTranscript ? 1 : 0;
+
+        if (!fullTranscript || remote.hasMoreTranscript) {
+          const fetched = await params.provider.getFullTranscript(remote.externalId);
+          if (fetched.transcript) fullTranscript = fetched.transcript;
+          if (fetched.summary && !summary) summary = fetched.summary;
+          if (fetched.notes && !notes) notes = fetched.notes;
+          if (fetched.attendees.length > 0 && attendees.length === 0) {
+            attendees = fetched.attendees;
+          }
+          pagesFetched = Math.max(pagesFetched, fetched.pagesFetched);
+        }
+
+        const analyzableText = [
+          fullTranscript,
+          !fullTranscript && summary ? `Summary:\n${summary}` : null,
+          !fullTranscript && notes ? `Notes:\n${notes}` : null,
+        ]
+          .filter((part): part is string => Boolean(part && part.trim().length > 0))
+          .join("\n\n")
+          .trim();
+
+        if (analyzableText.length < 30) {
+          pendingTranscriptIds.push(remote.externalId);
+          continue;
+        }
+
+        // 4. Analyze through Gemini (primary -> fallback) and persist
         const aiResult = await analyzeMeetingTranscript({
           meetingTitle: remote.title,
           meetingDate: remote.meetingDate,

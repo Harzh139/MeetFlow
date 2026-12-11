@@ -260,9 +260,17 @@ export function MeetFlowApp() {
       void runDueSync();
     }, intervalMs);
 
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        void runDueSync();
+      }
+    };
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+
     return () => {
       cancelled = true;
       window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
     };
   }, [
     settings.syncEnabled,

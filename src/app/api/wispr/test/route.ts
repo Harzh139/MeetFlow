@@ -30,12 +30,29 @@ export async function POST() {
     let recentMeetingsCount: number | null = null;
     let meetingSampleTitles: string[] = [];
     let fetchWarning: string | null = null;
+    let listDiagnostics: {
+      toolName: string;
+      toolParams: string[];
+      requiredParams: string[];
+      attempts: Array<{
+        args: Record<string, unknown>;
+        parsedCount: number;
+        error: string | null;
+        rawPreview: string | null;
+      }>;
+    } | null = null;
 
     if (verification.ok) {
       try {
-        const meetings = await client.listRecentMeetings({ limit: 5 });
-        recentMeetingsCount = meetings.length;
-        meetingSampleTitles = meetings.map((m) => m.title);
+        const diag = await client.listRecentMeetingsWithDiagnostics({ limit: 5 });
+        recentMeetingsCount = diag.meetings.length;
+        meetingSampleTitles = diag.meetings.map((m) => m.title);
+        listDiagnostics = {
+          toolName: diag.toolName,
+          toolParams: diag.toolParams,
+          requiredParams: diag.requiredParams,
+          attempts: diag.attempts,
+        };
       } catch (err) {
         fetchWarning =
           err instanceof Error ? err.message : "Could not list meetings.";
@@ -69,6 +86,7 @@ export async function POST() {
       toolDetails: verification.toolDetails,
       recentMeetingsCount,
       meetingSampleTitles,
+      listDiagnostics,
       warning: fetchWarning,
       status: toPublicWisprStatus(updated),
     });
