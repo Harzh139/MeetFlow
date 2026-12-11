@@ -57,7 +57,7 @@ const DEFAULT_SETTINGS: UserSettings = {
   timezone: "Asia/Kolkata",
   dailyRolloverTime: "09:00",
   autoRolloverEnabled: true,
-  syncEnabled: false,
+  syncEnabled: true,
   syncIntervalMinutes: 15,
   primaryModel: "gemini-3.8-flash",
   fallbackModel: "gemini-3.7-flash",
@@ -180,35 +180,47 @@ export function MeetFlowApp() {
     fetchAllData(true);
   }, [fetchAllData, showToast]);
 
-  // Opt-in scheduled polling for Wispr Flow when enabled and connected
+  // Automatic Wispr Flow sync when connected & enabled:
+  // 1) Checks immediately on load (server skips if synced recently within syncIntervalMinutes)
+  // 2) Polls on the configured interval while the tab is open (server-side scheduler also runs when tab is closed)
   useEffect(() => {
     if (!settings.syncEnabled || !systemStatus.wisprConnected) return;
-    const intervalMs = Math.max(5, settings.syncIntervalMinutes) * 60 * 1000;
-    const timer = window.setInterval(async () => {
+
+    let cancelled = false;
+    const runDueSync = async () => {
       try {
-        const res = await fetch("/api/sync", {
+        const res = await fetch("/api/cron/sync", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ useDemo: false }),
+          cache: "no-store",
         });
-        if (res.ok) {
-          const data = await res.json();
-          if (data.syncRecord?.meetingsProcessed > 0) {
-            await fetchAllData(false);
-            if (settings.notifications.syncNotifications) {
-              showToast(
-                `Synced ${data.syncRecord.meetingsProcessed} new Wispr Flow meeting(s).`,
-                "info"
-              );
-            }
+        if (!res.ok || cancelled) return;
+        const data = await res.json();
+        const processed = data.summary?.syncRecord?.meetingsProcessed ?? 0;
+        if (processed > 0 && !cancelled) {
+          await fetchAllData(false);
+          if (settings.notifications.syncNotifications) {
+            showToast(
+              `Synced ${processed} new Wispr Flow meeting${processed === 1 ? "" : "s"}.`,
+              "info"
+            );
           }
         }
       } catch {
         // Silent background poll retry
       }
+    };
+
+    void runDueSync();
+
+    const intervalMs = Math.max(5, settings.syncIntervalMinutes) * 60 * 1000;
+    const timer = window.setInterval(() => {
+      void runDueSync();
     }, intervalMs);
 
-    return () => window.clearInterval(timer);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
   }, [
     settings.syncEnabled,
     settings.syncIntervalMinutes,

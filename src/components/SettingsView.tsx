@@ -501,7 +501,7 @@ export function SettingsView({
                 }
                 className="rounded border-slate-300 text-indigo-600"
               />
-              Enable opt-in scheduled polling when Wispr Flow is connected
+              Enable automatic background meeting & transcript sync when Wispr Flow is connected
             </label>
           </div>
         </div>

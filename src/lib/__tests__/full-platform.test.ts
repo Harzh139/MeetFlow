@@ -17,13 +17,19 @@ import {
 } from "@/lib/rollover";
 import {
   assertReadOnlyTool,
+  buildGetMeetingArgs,
   buildWisprAuthorizationRequest,
   createDemoWisprProvider,
   decryptToken,
   encryptToken,
   exchangeWisprAuthorizationCode,
+  extractMeetingsFromPayload,
+  extractStartCharOffset,
+  parseTranscriptPage,
   parseWwwAuthenticateHeader,
   refreshWisprTokensIfNeeded,
+  stripTruncationMarker,
+  type WisprMeetingProvider,
 } from "@/lib/wispr-mcp";
 import { queryMeetingMemory, retrieveRelevantMemory } from "@/lib/memory";
 import { computeWeeklyInsights, generateWeeklyAiReview } from "@/lib/insights";
@@ -645,5 +651,111 @@ describe("MeetFlow Full Platform Test Suite", () => {
     expect(review.summary).toContain("1 tasks");
     expect(review.observations.length).toBeGreaterThanOrEqual(2);
     expect(review.suggestedImprovements.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("15. Requests Wispr Flow view_transcript chunks with start_char pagination and fetches transcripts even when search_meetings omits them", async () => {
+    // 1. Verify view_transcript: {} on page 1 and { start_char } on subsequent chunks
+    const wisprSchema = { meeting_id: {}, view_transcript: {}, view_content: {} };
+    expect(
+      buildGetMeetingArgs({
+        externalMeetingId: "mtg-42",
+        schemaProps: wisprSchema,
+        startChar: null,
+        cursor: null,
+      })
+    ).toEqual({ meeting_id: "mtg-42", view_transcript: {} });
+
+    expect(
+      buildGetMeetingArgs({
+        externalMeetingId: "mtg-42",
+        schemaProps: wisprSchema,
+        startChar: 12000,
+        cursor: null,
+      })
+    ).toEqual({ meeting_id: "mtg-42", view_transcript: { start_char: 12000 } });
+
+    // 2. Verify start_char continuation extraction and truncation footer stripping
+    const truncatedChunk =
+      "Harsh: I will ship the Wispr auto-sync fix tomorrow.\n[Truncated — pass start_char=12000 to continue]";
+    expect(extractStartCharOffset(truncatedChunk)).toBe(12000);
+    expect(stripTruncationMarker(truncatedChunk)).toBe(
+      "Harsh: I will ship the Wispr auto-sync fix tomorrow."
+    );
+
+    const parsedPage = parseTranscriptPage({
+      transcript: truncatedChunk,
+      attendees: [{ name: "Harsh" }, { email: "chandan@example.com" }],
+    });
+    expect(parsedPage.nextStartChar).toBe(12000);
+    expect(parsedPage.transcriptChunk).toBe(
+      "Harsh: I will ship the Wispr auto-sync fix tomorrow."
+    );
+    expect(parsedPage.attendees).toEqual(["Harsh", "chandan@example.com"]);
+
+    // 3. Verify markdown/text search_meetings parsing
+    const mdMeetings = extractMeetingsFromPayload(
+      "## Weekly Product Sync\nmeeting_id: wispr-md-1\nDate: 2026-12-09T10:00:00Z"
+    );
+    expect(mdMeetings).toHaveLength(1);
+    expect(mdMeetings[0].externalId).toBe("wispr-md-1");
+    expect(mdMeetings[0].hasEnded).toBe(true);
+
+    // 4. Verify syncMeetingsFromProvider calls getFullTranscript even when search_meetings
+    //    returns transcript: null and transcriptReady: false
+    const uniqueId = `wispr-lazy-${Date.now()}`;
+    let fetchedId: string | null = null;
+    const lazyProvider: WisprMeetingProvider = {
+      providerName: "wispr_flow",
+      async listRecentMeetings() {
+        return [
+          {
+            externalId: uniqueId,
+            title: "Wispr Lazy Transcript Meeting",
+            meetingDate: "2026-12-10",
+            startedAt: "2026-12-10T09:00:00Z",
+            endedAt: null,
+            hasEnded: true,
+            attendees: ["Harsh"],
+            summary: null,
+            notes: null,
+            transcript: null,
+            transcriptReady: false, // metadata-only listing!
+          },
+        ];
+      },
+      async getFullTranscript(id) {
+        fetchedId = id;
+        return {
+          transcript:
+            "Harsh: I will send the Wispr Flow rollout summary by Friday.\nAnanya: Sounds great, we decided to enable background sync.",
+          summary: "Enabled Wispr Flow background sync.",
+          notes: null,
+          attendees: ["Harsh", "Ananya"],
+          pagesFetched: 2,
+        };
+      },
+    };
+
+    const syncResult = await syncMeetingsFromProvider({
+      provider: lazyProvider,
+      forceMockAi: true,
+    });
+    try {
+      expect(fetchedId).toBe(uniqueId);
+      expect(syncResult.processedMeetings).toHaveLength(1);
+      expect(syncResult.pendingTranscriptIds).toEqual([]);
+    } finally {
+      for (const m of syncResult.processedMeetings) {
+        const allTasks = await listTasks();
+        for (const t of allTasks.filter((t) => t.sourceMeetingId === m.id)) {
+          await deleteTaskById(t.id);
+        }
+        const allCommitments = await listCommitments();
+        for (const c of allCommitments.filter((c) => c.sourceMeetingId === m.id)) {
+          await deleteCommitmentById(c.id);
+        }
+        await deleteMeetingById(m.id);
+      }
+    }
   });
 });

@@ -71,17 +71,15 @@ export async function syncMeetingsFromProvider(params: {
         continue;
       }
 
-      // 3. Wait until transcript or summary is available
+      // 3. Always fetch full transcript via get_meeting when not already inlined or truncated.
+      // Wispr Flow's search_meetings returns lightweight metadata without the transcript inline.
       let fullTranscript = remote.transcript;
       let summary = remote.summary;
       let notes = remote.notes;
       let attendees = remote.attendees;
       let pagesFetched = fullTranscript ? 1 : 0;
 
-      if (
-        remote.transcriptReady &&
-        (!fullTranscript || remote.hasMoreTranscript)
-      ) {
+      if (!fullTranscript || remote.hasMoreTranscript) {
         const fetched = await params.provider.getFullTranscript(remote.externalId);
         if (fetched.transcript) fullTranscript = fetched.transcript;
         if (fetched.summary && !summary) summary = fetched.summary;
@@ -101,7 +99,7 @@ export async function syncMeetingsFromProvider(params: {
         .join("\n\n")
         .trim();
 
-      if (!remote.transcriptReady || analyzableText.length < 30) {
+      if (analyzableText.length < 30) {
         pendingTranscriptIds.push(remote.externalId);
         continue;
       }
@@ -209,9 +207,12 @@ export async function syncMeetingsFromProvider(params: {
   };
 }
 
+let syncInFlight: Promise<MeetingSyncSummary> | null = null;
+
 /**
- * Convenience entry point for API routes: uses connected Wispr Flow OAuth MCP client,
- * or demo fixtures when explicitly requested (`useDemo: true`).
+ * Convenience entry point for API routes and background schedulers:
+ * uses the connected Wispr Flow OAuth MCP client (or demo fixtures when explicitly
+ * requested), and coalesces overlapping sync calls so concurrent triggers never race.
  */
 export async function runWisprMeetingSync(options?: {
   useDemo?: boolean;
@@ -224,29 +225,40 @@ export async function runWisprMeetingSync(options?: {
     });
   }
 
-  const stored = await getWisprTokens();
-  if (!stored) {
-    throw new Error(
-      "Wispr Flow is not connected. Connect your Wispr Flow account in Settings first."
-    );
+  if (syncInFlight) {
+    return syncInFlight;
   }
 
-  const { tokens, refreshed } = await refreshWisprTokensIfNeeded(stored);
-  const accessToken = decryptToken(tokens.accessTokenEncrypted);
-  const client = new WisprFlowMcpClient(accessToken);
+  const run = (async (): Promise<MeetingSyncSummary> => {
+    const stored = await getWisprTokens();
+    if (!stored) {
+      throw new Error(
+        "Wispr Flow is not connected. Connect your Wispr Flow account in Settings first."
+      );
+    }
 
-  const summary = await syncMeetingsFromProvider({
-    provider: client,
-    forceMockAi: options?.forceMockAi,
-  });
+    const { tokens } = await refreshWisprTokensIfNeeded(stored);
+    const accessToken = decryptToken(tokens.accessTokenEncrypted);
+    const client = new WisprFlowMcpClient(accessToken);
 
-  await saveWisprTokens({
-    ...tokens,
-    lastSyncAt: summary.syncRecord.completedAt,
-  });
-  if (refreshed) {
-    // Already persisted above with updated lastSyncAt
+    const summary = await syncMeetingsFromProvider({
+      provider: client,
+      forceMockAi: options?.forceMockAi,
+    });
+
+    await saveWisprTokens({
+      ...tokens,
+      lastSyncAt: summary.syncRecord.completedAt,
+      lastError: summary.syncRecord.errorMessage,
+    });
+
+    return summary;
+  })();
+
+  syncInFlight = run;
+  try {
+    return await run;
+  } finally {
+    syncInFlight = null;
   }
-
-  return summary;
 }

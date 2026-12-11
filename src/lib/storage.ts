@@ -55,7 +55,7 @@ export function createDefaultSettings(): UserSettings {
     timezone: DEFAULT_TIMEZONE,
     dailyRolloverTime: "09:00",
     autoRolloverEnabled: true,
-    syncEnabled: false,
+    syncEnabled: true,
     syncIntervalMinutes: 15,
     primaryModel: getConfiguredGeminiModel(),
     fallbackModel: getConfiguredFallbackModel() ?? "",

@@ -1,6 +1,10 @@
 import { NextResponse } from "next/server";
 import { cookies } from "next/headers";
-import { consumeWisprPendingState, saveWisprTokens } from "@/lib/storage";
+import {
+  consumeWisprPendingState,
+  saveWisprTokens,
+  updateUserSettings,
+} from "@/lib/storage";
 import {
   decryptToken,
   exchangeWisprAuthorizationCode,
@@ -96,6 +100,9 @@ export async function GET(request: Request) {
         `${appBase}/?tab=settings&wispr_error=${encodeURIComponent(verification.error || "Signed in, but MCP verification failed.")}`
       );
     }
+
+    // Automatically enable background meeting sync when Wispr Flow connects
+    await updateUserSettings({ syncEnabled: true }).catch(() => {});
 
     return redirectWithCleanup(`${appBase}/?tab=settings&wispr_connected=1`);
   } catch (err) {

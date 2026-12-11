@@ -675,11 +675,100 @@ function parseMcpToolContent(result: unknown): unknown {
   return result;
 }
 
-function normalizeRemoteMeeting(
+function normalizeAttendeesList(rawAttendees: unknown): string[] {
+  if (!Array.isArray(rawAttendees)) return [];
+  return rawAttendees
+    .map((a) =>
+      typeof a === "string"
+        ? a.trim()
+        : typeof a === "object" && a !== null
+          ? String(
+              (a as Record<string, unknown>).name ??
+                (a as Record<string, unknown>).display_name ??
+                (a as Record<string, unknown>).email ??
+                ""
+            ).trim()
+          : ""
+    )
+    .filter((s) => s.length > 0);
+}
+
+/**
+ * Extracts a character-offset continuation marker (`start_char`) from either a
+ * structured JSON object or a Wispr Flow truncated text/markdown payload.
+ */
+export function extractStartCharOffset(payload: unknown): number | null {
+  if (typeof payload === "string") {
+    const match = payload.match(
+      /(?:next_start_char|start_char)\s*(?:=|:|"?:)\s*"?(\d+)"?/i
+    );
+    if (match?.[1]) {
+      const parsed = Number.parseInt(match[1], 10);
+      return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+    }
+    return null;
+  }
+
+  if (!payload || typeof payload !== "object") return null;
+  const obj = payload as Record<string, unknown>;
+
+  for (const key of [
+    "next_start_char",
+    "nextStartChar",
+    "transcript_next_start_char",
+  ]) {
+    const val = obj[key];
+    if (typeof val === "number" && Number.isFinite(val) && val > 0) {
+      return val;
+    }
+    if (typeof val === "string" && /^\d+$/.test(val.trim())) {
+      const parsed = Number.parseInt(val.trim(), 10);
+      if (parsed > 0) return parsed;
+    }
+  }
+
+  // Check nested transcript object or raw transcript text for truncation markers
+  if (typeof obj.transcript === "string") {
+    return extractStartCharOffset(obj.transcript);
+  }
+  if (obj.transcript && typeof obj.transcript === "object") {
+    const nested = extractStartCharOffset(obj.transcript);
+    if (nested !== null) return nested;
+  }
+  if (typeof obj.text === "string") {
+    return extractStartCharOffset(obj.text);
+  }
+  if (typeof obj.content === "string") {
+    return extractStartCharOffset(obj.content);
+  }
+  return null;
+}
+
+/**
+ * Removes Wispr Flow's trailing truncation/continuation instruction line from a chunk
+ * so the stored transcript remains clean verbatim text.
+ */
+export function stripTruncationMarker(text: string): string {
+  return text
+    .replace(
+      /\n*\[[^\]]*(?:truncat|start_char|more characters|continue)[^\]]*\]\s*$/i,
+      ""
+    )
+    .replace(/\n*(?:---\s*)?(?:Truncated|Continued).*?start_char\s*[:=]\s*\d+[^\n]*$/i, "")
+    .trim();
+}
+
+export function normalizeRemoteMeeting(
   raw: Record<string, unknown>
 ): WisprRemoteMeeting | null {
   const externalId = String(
-    raw.id ?? raw.meeting_id ?? raw.meetingId ?? raw.note_id ?? raw.event_id ?? ""
+    raw.meeting_id ??
+      raw.meetingId ??
+      raw.id ??
+      raw.uuid ??
+      raw.note_id ??
+      raw.event_id ??
+      ""
   ).trim();
   if (!externalId) return null;
 
@@ -687,37 +776,46 @@ function normalizeRemoteMeeting(
     raw.title ?? raw.name ?? raw.subject ?? "Untitled Wispr Meeting"
   ).trim();
   const startedAt =
-    raw.started_at ?? raw.start_time ?? raw.startTime ?? raw.created_at ?? null;
+    raw.started_at ??
+    raw.start_time ??
+    raw.startTime ??
+    raw.meeting_date ??
+    raw.date ??
+    raw.created_at ??
+    null;
   const endedAt = raw.ended_at ?? raw.end_time ?? raw.endTime ?? null;
   const dateSource = String(startedAt ?? endedAt ?? new Date().toISOString());
   const meetingDate = /^\d{4}-\d{2}-\d{2}/.test(dateSource)
     ? dateSource.slice(0, 10)
     : new Date().toISOString().slice(0, 10);
 
+  const startedMs = startedAt ? Date.parse(String(startedAt)) : NaN;
   const endedMs = endedAt ? Date.parse(String(endedAt)) : NaN;
   const statusStr = String(raw.status ?? "").toLowerCase();
-  const hasEnded =
-    statusStr === "completed" ||
-    statusStr === "ended" ||
-    (!Number.isNaN(endedMs) && endedMs <= Date.now()) ||
-    (!endedAt && Boolean(raw.transcript || raw.summary || raw.notes));
+  const explicitlyActive = [
+    "in_progress",
+    "in-progress",
+    "live",
+    "active",
+    "ongoing",
+    "recording",
+    "scheduled",
+    "upcoming",
+  ].includes(statusStr);
 
-  const attendeesRaw = raw.attendees ?? raw.participants ?? [];
-  const attendees: string[] = Array.isArray(attendeesRaw)
-    ? attendeesRaw
-        .map((a) =>
-          typeof a === "string"
-            ? a
-            : typeof a === "object" && a !== null
-              ? String(
-                  (a as Record<string, unknown>).name ??
-                    (a as Record<string, unknown>).email ??
-                    ""
-                )
-              : ""
-        )
-        .filter((s) => s.length > 0)
-    : [];
+  const nowMs = Date.now();
+  const hasEnded = explicitlyActive
+    ? false
+    : statusStr === "completed" ||
+      statusStr === "ended" ||
+      statusStr === "finished" ||
+      statusStr === "processed" ||
+      (!Number.isNaN(endedMs) && endedMs <= nowMs) ||
+      (!endedAt &&
+        (Boolean(raw.transcript || raw.summary || raw.notes || raw.content) ||
+          (!Number.isNaN(startedMs) && startedMs <= nowMs - 2 * 60 * 1000)));
+
+  const attendees = normalizeAttendeesList(raw.attendees ?? raw.participants);
 
   const transcript =
     typeof raw.transcript === "string" && raw.transcript.trim().length > 0
@@ -732,7 +830,9 @@ function normalizeRemoteMeeting(
       ? raw.notes.trim()
       : typeof raw.content === "string" && raw.content.trim().length > 0
         ? raw.content.trim()
-        : null;
+        : typeof raw.markdown === "string" && raw.markdown.trim().length > 0
+          ? raw.markdown.trim()
+          : null;
 
   return {
     externalId,
@@ -747,10 +847,229 @@ function normalizeRemoteMeeting(
     transcript,
     transcriptReady: Boolean(transcript || summary || notes),
     hasMoreTranscript: Boolean(
-      raw.has_more ?? raw.hasMore ?? raw.next_cursor ?? raw.nextCursor
+      raw.has_more ??
+        raw.hasMore ??
+        raw.next_cursor ??
+        raw.nextCursor ??
+        raw.next_start_char ??
+        raw.nextStartChar
     ),
-    calendarEventId: raw.calendar_event_id ? String(raw.calendar_event_id) : null,
+    calendarEventId:
+      raw.calendar_event_id ?? raw.calendar_id
+        ? String(raw.calendar_event_id ?? raw.calendar_id)
+        : null,
   };
+}
+
+/**
+ * Parses meetings from either a structured JSON payload or a markdown/text list
+ * returned by Wispr Flow's `search_meetings` tool.
+ */
+export function extractMeetingsFromPayload(payload: unknown): WisprRemoteMeeting[] {
+  if (typeof payload === "string") {
+    const trimmed = payload.trim();
+    if (!trimmed) return [];
+    // Attempt to extract meeting entries from markdown/text listings containing meeting_id / id
+    const blocks = trimmed.split(/\n(?=#{1,4}\s|\*\s|-\s|\d+\.\s|---)/);
+    const parsed: WisprRemoteMeeting[] = [];
+    const seenIds = new Set<string>();
+
+    for (const block of blocks) {
+      const idMatch = block.match(
+        /(?:meeting_id|meetingId|id)\s*[:=]\s*["'`]?([a-zA-Z0-9_-]{4,})["'`]?/i
+      );
+      if (!idMatch?.[1] || seenIds.has(idMatch[1])) continue;
+      seenIds.add(idMatch[1]);
+
+      const titleMatch =
+        block.match(/^#{1,4}\s+(.+)$/m) ||
+        block.match(/(?:title|name|subject)\s*[:=]\s*["']?([^\n"']+)["']?/i);
+      const dateMatch = block.match(/(\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}[^\s,\]]*)?)/);
+
+      const normalized = normalizeRemoteMeeting({
+        meeting_id: idMatch[1],
+        title: titleMatch?.[1]?.trim() || "Untitled Wispr Meeting",
+        started_at: dateMatch?.[1] ?? new Date(Date.now() - 10 * 60 * 1000).toISOString(),
+        status: "completed",
+      });
+      if (normalized) parsed.push(normalized);
+    }
+    return parsed;
+  }
+
+  const items: unknown[] = Array.isArray(payload)
+    ? payload
+    : payload && typeof payload === "object"
+      ? ((payload as Record<string, unknown>).meetings as unknown[]) ??
+        ((payload as Record<string, unknown>).notes as unknown[]) ??
+        ((payload as Record<string, unknown>).items as unknown[]) ??
+        ((payload as Record<string, unknown>).events as unknown[]) ??
+        ((payload as Record<string, unknown>).results as unknown[]) ??
+        ((payload as Record<string, unknown>).data as unknown[]) ??
+        // Single meeting object fallback
+        ((payload as Record<string, unknown>).meeting_id ||
+        (payload as Record<string, unknown>).id
+          ? [payload]
+          : [])
+      : [];
+
+  return items
+    .filter(
+      (i): i is Record<string, unknown> => typeof i === "object" && i !== null
+    )
+    .map(normalizeRemoteMeeting)
+    .filter((m): m is WisprRemoteMeeting => m !== null);
+}
+
+export interface WisprToolInfo {
+  name: string;
+  description: string | null;
+  inputParams: string[];
+  requiredParams: string[];
+}
+
+/**
+ * Builds schema-aware arguments for Wispr Flow's `get_meeting` (or compatible) MCP tool.
+ * Explicitly passes `view_transcript: {}` on the first chunk and `{ start_char }` on
+ * subsequent chunks so Wispr Flow includes the verbatim transcript.
+ */
+export function buildGetMeetingArgs(params: {
+  externalMeetingId: string;
+  schemaProps: Record<string, unknown>;
+  startChar: number | null;
+  cursor: string | null;
+}): Record<string, unknown> {
+  const { externalMeetingId, schemaProps, startChar, cursor } = params;
+  const args: Record<string, unknown> = {};
+
+  if ("meeting_id" in schemaProps) args.meeting_id = externalMeetingId;
+  else if ("meetingId" in schemaProps) args.meetingId = externalMeetingId;
+  else if ("note_id" in schemaProps) args.note_id = externalMeetingId;
+  else args.id = externalMeetingId;
+
+  // Wispr Flow MCP requires `view_transcript: {}` (or `{ start_char }`) to include transcripts
+  if ("view_transcript" in schemaProps) {
+    args.view_transcript =
+      startChar !== null ? { start_char: startChar } : {};
+  } else {
+    if ("include_full_transcript" in schemaProps) {
+      args.include_full_transcript = true;
+    }
+    if ("include_transcript" in schemaProps) {
+      args.include_transcript = true;
+    }
+    if (startChar !== null && "start_char" in schemaProps) {
+      args.start_char = startChar;
+    }
+  }
+
+  if (cursor) {
+    if ("next_cursor" in schemaProps) args.next_cursor = cursor;
+    else if ("page_token" in schemaProps) args.page_token = cursor;
+    else if ("cursor" in schemaProps) args.cursor = cursor;
+  }
+
+  return args;
+}
+
+/**
+ * Extracts transcript text, summary, notes, and attendees from a single `get_meeting`
+ * MCP tool response (either structured JSON or plain markdown/text).
+ */
+export function parseTranscriptPage(page: unknown): {
+  transcriptChunk: string | null;
+  summary: string | null;
+  notes: string | null;
+  attendees: string[];
+  nextStartChar: number | null;
+  nextCursor: string | null;
+} {
+  if (typeof page === "string") {
+    const nextStartChar = extractStartCharOffset(page);
+    const cleaned = stripTruncationMarker(page);
+    return {
+      transcriptChunk: cleaned || null,
+      summary: null,
+      notes: null,
+      attendees: [],
+      nextStartChar,
+      nextCursor: null,
+    };
+  }
+
+  if (!page || typeof page !== "object") {
+    return {
+      transcriptChunk: null,
+      summary: null,
+      notes: null,
+      attendees: [],
+      nextStartChar: null,
+      nextCursor: null,
+    };
+  }
+
+  const obj = page as Record<string, unknown>;
+  const nextStartChar = extractStartCharOffset(obj);
+  let transcriptChunk: string | null = null;
+
+  if (typeof obj.transcript === "string" && obj.transcript.trim()) {
+    transcriptChunk = stripTruncationMarker(obj.transcript);
+  } else if (obj.transcript && typeof obj.transcript === "object") {
+    const tObj = obj.transcript as Record<string, unknown>;
+    if (typeof tObj.text === "string" && tObj.text.trim()) {
+      transcriptChunk = stripTruncationMarker(tObj.text);
+    } else if (typeof tObj.content === "string" && tObj.content.trim()) {
+      transcriptChunk = stripTruncationMarker(tObj.content);
+    } else if (Array.isArray(tObj.segments)) {
+      transcriptChunk = formatTranscriptSegments(tObj.segments);
+    }
+  } else if (Array.isArray(obj.segments)) {
+    transcriptChunk = formatTranscriptSegments(obj.segments);
+  } else if (Array.isArray(obj.utterances)) {
+    transcriptChunk = formatTranscriptSegments(obj.utterances);
+  }
+
+  const summary =
+    typeof obj.summary === "string" && obj.summary.trim()
+      ? obj.summary.trim()
+      : null;
+  const rawNotes = obj.notes ?? obj.content ?? obj.markdown;
+  const notes =
+    typeof rawNotes === "string" && rawNotes.trim()
+      ? stripTruncationMarker(rawNotes)
+      : null;
+  const attendees = normalizeAttendeesList(obj.attendees ?? obj.participants);
+
+  const nextCursor =
+    (typeof obj.next_cursor === "string" && obj.next_cursor) ||
+    (typeof obj.nextCursor === "string" && obj.nextCursor) ||
+    (typeof obj.nextPageToken === "string" && obj.nextPageToken) ||
+    null;
+
+  return {
+    transcriptChunk: transcriptChunk || null,
+    summary,
+    notes,
+    attendees,
+    nextStartChar,
+    nextCursor,
+  };
+}
+
+function formatTranscriptSegments(segments: unknown[]): string | null {
+  const formatted = segments
+    .map((seg) => {
+      if (typeof seg === "string") return seg.trim();
+      if (seg && typeof seg === "object") {
+        const s = seg as Record<string, unknown>;
+        const speaker = s.speaker ? `${String(s.speaker)}: ` : "";
+        return `${speaker}${String(s.text ?? s.content ?? "")}`.trim();
+      }
+      return "";
+    })
+    .filter(Boolean)
+    .join("\n");
+  return formatted || null;
 }
 
 export class WisprFlowMcpClient implements WisprMeetingProvider {
@@ -801,20 +1120,39 @@ export class WisprFlowMcpClient implements WisprMeetingProvider {
   async verifyConnection(): Promise<{
     ok: boolean;
     tools: string[];
+    toolDetails: WisprToolInfo[];
     error: string | null;
   }> {
     try {
-      const tools = await this.withClient(async (client) => {
+      const toolDetails = await this.withClient(async (client) => {
         const res = await client.listTools();
         return res.tools
-          .map((t) => t.name)
-          .filter((name) => !isForbiddenMutationTool(name));
+          .filter((t) => !isForbiddenMutationTool(t.name))
+          .map((t) => {
+            const schema = t.inputSchema as
+              | { properties?: Record<string, unknown>; required?: string[] }
+              | undefined;
+            return {
+              name: t.name,
+              description: t.description ?? null,
+              inputParams: Object.keys(schema?.properties ?? {}),
+              requiredParams: Array.isArray(schema?.required)
+                ? schema.required
+                : [],
+            };
+          });
       });
-      return { ok: true, tools, error: null };
+      return {
+        ok: true,
+        tools: toolDetails.map((t) => t.name),
+        toolDetails,
+        error: null,
+      };
     } catch (err) {
       return {
         ok: false,
         tools: [],
+        toolDetails: [],
         error:
           err instanceof Error
             ? err.message
@@ -832,13 +1170,25 @@ export class WisprFlowMcpClient implements WisprMeetingProvider {
       const readOnlyTools = tools.filter(
         (t) => !isForbiddenMutationTool(t.name)
       );
+
+      // Prefer Wispr Flow's `search_meetings` / `list_meetings` / `get_meetings`
+      // and explicitly avoid upcoming-meeting or calendar-only tools.
       const listTool =
+        readOnlyTools.find((t) => /^search_meetings$/i.test(t.name)) ||
         readOnlyTools.find((t) =>
-          /list.*meeting|get.*meetings|recent.*meeting|search.*meeting/i.test(
-            t.name
-          )
+          /(?:^|_)(?:list|get|recent|search)_meetings$/i.test(t.name)
         ) ||
-        readOnlyTools.find((t) => /meeting|note|calendar/i.test(t.name));
+        readOnlyTools.find(
+          (t) =>
+            /list.*meeting|get.*meetings|recent.*meeting|search.*meeting/i.test(
+              t.name
+            ) && !/upcoming|series|calendar/i.test(t.name)
+        ) ||
+        readOnlyTools.find(
+          (t) =>
+            /meeting/i.test(t.name) &&
+            !/upcoming|series|calendar|share_link/i.test(t.name)
+        );
 
       if (!listTool) {
         throw new Error(
@@ -846,40 +1196,42 @@ export class WisprFlowMcpClient implements WisprMeetingProvider {
         );
       }
 
-      const schemaProps =
-        (listTool.inputSchema as { properties?: Record<string, unknown> } | undefined)
-          ?.properties ?? {};
+      const schema = listTool.inputSchema as
+        | { properties?: Record<string, unknown>; required?: string[] }
+        | undefined;
+      const schemaProps = schema?.properties ?? {};
+      const requiredProps = new Set(
+        Array.isArray(schema?.required) ? schema.required : []
+      );
+
       const args: Record<string, unknown> = {};
-      if ("limit" in schemaProps) args.limit = options?.limit ?? 20;
-      if (options?.sinceIso && "since" in schemaProps) {
-        args.since = options.sinceIso;
+      const limit = options?.limit ?? 25;
+      if ("limit" in schemaProps) args.limit = limit;
+      else if ("page_size" in schemaProps) args.page_size = limit;
+      else if ("max_results" in schemaProps) args.max_results = limit;
+
+      if (options?.sinceIso) {
+        if ("since" in schemaProps) args.since = options.sinceIso;
+        else if ("after" in schemaProps) args.after = options.sinceIso;
+        else if ("start_date" in schemaProps)
+          args.start_date = options.sinceIso.slice(0, 10);
+        else if ("from_date" in schemaProps)
+          args.from_date = options.sinceIso.slice(0, 10);
+      }
+
+      if (requiredProps.has("query") && !("query" in args)) {
+        args.query = "";
       }
 
       const payload = await this.callReadOnlyTool(client, listTool.name, args);
-
-      const items: unknown[] = Array.isArray(payload)
-        ? payload
-        : payload && typeof payload === "object"
-          ? ((payload as Record<string, unknown>).meetings as unknown[]) ??
-            ((payload as Record<string, unknown>).notes as unknown[]) ??
-            ((payload as Record<string, unknown>).items as unknown[]) ??
-            ((payload as Record<string, unknown>).events as unknown[]) ??
-            ((payload as Record<string, unknown>).results as unknown[]) ??
-            []
-          : [];
-
-      return items
-        .filter(
-          (i): i is Record<string, unknown> =>
-            typeof i === "object" && i !== null
-        )
-        .map(normalizeRemoteMeeting)
-        .filter((m): m is WisprRemoteMeeting => m !== null);
+      return extractMeetingsFromPayload(payload);
     });
   }
 
   /**
-   * Explicitly requests the full transcript for a meeting and handles paginated/partial responses.
+   * Explicitly requests the full transcript for a meeting via Wispr Flow's `get_meeting`
+   * tool (`view_transcript: {}`), following both `start_char` character-offset chunks
+   * and cursor pagination until the complete transcript is retrieved.
    */
   async getFullTranscript(externalMeetingId: string): Promise<{
     transcript: string | null;
@@ -893,9 +1245,18 @@ export class WisprFlowMcpClient implements WisprMeetingProvider {
       const readOnlyTools = tools.filter(
         (t) => !isForbiddenMutationTool(t.name)
       );
+
+      // Prefer Wispr Flow's `get_meeting` (which supports `view_transcript`) or
+      // a dedicated transcript tool; avoid `get_meeting_by_calendar_id`,
+      // `get_upcoming_meeting`, and `get_scratchpad_note`.
       const transcriptTool =
+        readOnlyTools.find((t) => /(?:^|_)get_meeting$/i.test(t.name)) ||
         readOnlyTools.find((t) => /transcript/i.test(t.name)) ||
-        readOnlyTools.find((t) => /get.*meeting|meeting.*detail|note/i.test(t.name));
+        readOnlyTools.find(
+          (t) =>
+            /get.*meeting|meeting.*detail/i.test(t.name) &&
+            !/calendar|upcoming|series/i.test(t.name)
+        );
 
       if (!transcriptTool) {
         return {
@@ -919,24 +1280,17 @@ export class WisprFlowMcpClient implements WisprMeetingProvider {
       let notes: string | null = null;
       let attendees: string[] = [];
       let cursor: string | null = null;
+      let startChar: number | null = null;
       let pagesFetched = 0;
       const MAX_PAGES = 25;
 
       while (pagesFetched < MAX_PAGES) {
-        const args: Record<string, unknown> = {};
-        if ("meeting_id" in schemaProps) args.meeting_id = externalMeetingId;
-        else if ("meetingId" in schemaProps) args.meetingId = externalMeetingId;
-        else if ("note_id" in schemaProps) args.note_id = externalMeetingId;
-        else args.id = externalMeetingId;
-
-        if ("include_full_transcript" in schemaProps) {
-          args.include_full_transcript = true;
-        }
-        if (cursor) {
-          if ("next_cursor" in schemaProps) args.next_cursor = cursor;
-          else if ("page_token" in schemaProps) args.page_token = cursor;
-          else args.cursor = cursor;
-        }
+        const args = buildGetMeetingArgs({
+          externalMeetingId,
+          schemaProps,
+          startChar,
+          cursor,
+        });
 
         const page = await this.callReadOnlyTool(
           client,
@@ -945,46 +1299,36 @@ export class WisprFlowMcpClient implements WisprMeetingProvider {
         );
         pagesFetched++;
 
-        if (typeof page === "string") {
-          if (page.trim()) chunks.push(page.trim());
-          break;
+        const parsed = parseTranscriptPage(page);
+
+        if (parsed.transcriptChunk) {
+          // Avoid duplicating identical chunks if the server repeats a page
+          if (chunks[chunks.length - 1] !== parsed.transcriptChunk) {
+            chunks.push(parsed.transcriptChunk);
+          }
+        }
+        if (!summary && parsed.summary) summary = parsed.summary;
+        if (!notes && parsed.notes) notes = parsed.notes;
+        if (attendees.length === 0 && parsed.attendees.length > 0) {
+          attendees = parsed.attendees;
         }
 
-        if (!page || typeof page !== "object") break;
-        const obj = page as Record<string, unknown>;
-
-        if (typeof obj.transcript === "string" && obj.transcript.trim()) {
-          chunks.push(obj.transcript.trim());
-        } else if (Array.isArray(obj.segments)) {
-          const formatted = obj.segments
-            .map((seg) => {
-              if (typeof seg === "string") return seg;
-              if (seg && typeof seg === "object") {
-                const s = seg as Record<string, unknown>;
-                const speaker = s.speaker ? `${String(s.speaker)}: ` : "";
-                return `${speaker}${String(s.text ?? s.content ?? "")}`.trim();
-              }
-              return "";
-            })
-            .filter(Boolean)
-            .join("\n");
-          if (formatted) chunks.push(formatted);
+        // Continue with Wispr Flow `start_char` offset pagination when present
+        if (
+          parsed.nextStartChar !== null &&
+          (startChar === null || parsed.nextStartChar > startChar)
+        ) {
+          startChar = parsed.nextStartChar;
+          continue;
         }
 
-        if (!summary && typeof obj.summary === "string") summary = obj.summary;
-        if (!notes && typeof obj.notes === "string") notes = obj.notes;
-        if (attendees.length === 0 && Array.isArray(obj.attendees)) {
-          attendees = obj.attendees.map((a) => String(a)).filter(Boolean);
+        // Otherwise continue with cursor pagination when present
+        if (parsed.nextCursor && parsed.nextCursor !== cursor) {
+          cursor = parsed.nextCursor;
+          continue;
         }
 
-        const nextCursor =
-          (typeof obj.next_cursor === "string" && obj.next_cursor) ||
-          (typeof obj.nextCursor === "string" && obj.nextCursor) ||
-          (typeof obj.nextPageToken === "string" && obj.nextPageToken) ||
-          null;
-
-        if (!nextCursor || nextCursor === cursor) break;
-        cursor = nextCursor;
+        break;
       }
 
       return {

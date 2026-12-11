@@ -66,6 +66,7 @@ export async function POST() {
     return NextResponse.json({
       ok: true,
       tools: verification.tools,
+      toolDetails: verification.toolDetails,
       recentMeetingsCount,
       meetingSampleTitles,
       warning: fetchWarning,
