@@ -2,9 +2,13 @@
 
 import type { AssistantVoicePersona } from "@/types/assistant";
 
+let activeAudioEl: HTMLAudioElement | null = null;
+let activeAudioUrl: string | null = null;
+let activeTtsAbort: AbortController | null = null;
+
 /**
  * Selects the closest Hindi / Indian-English JARVIS-style male voice
- * available via the free OS/Browser SpeechSynthesis API.
+ * as an offline fallback when neural TTS is unavailable.
  */
 export function selectJarvisHindiVoice(
   voices: SpeechSynthesisVoice[],
@@ -32,7 +36,6 @@ export function selectJarvisHindiVoice(
             "microsoft david",
           ]
         : [
-            // Signature Hindi-Iron-Man JARVIS Hinglish voice order:
             "microsoft prabhat",
             "microsoft madhur",
             "microsoft hemant",
@@ -48,7 +51,6 @@ export function selectJarvisHindiVoice(
     if (match) return match;
   }
 
-  // Fallback by locale
   const targetLang = persona === "jarvis_hindi" ? "hi-in" : "en-in";
   const byLocale = voices.find((v) =>
     v.lang.toLowerCase().startsWith(targetLang)
@@ -66,27 +68,42 @@ export function selectJarvisHindiVoice(
 }
 
 export function cancelJarvisSpeech(): void {
+  if (activeTtsAbort) {
+    activeTtsAbort.abort();
+    activeTtsAbort = null;
+  }
+  if (activeAudioEl) {
+    try {
+      activeAudioEl.pause();
+      activeAudioEl.src = "";
+    } catch {
+      // Ignore
+    }
+    activeAudioEl = null;
+  }
+  if (activeAudioUrl) {
+    URL.revokeObjectURL(activeAudioUrl);
+    activeAudioUrl = null;
+  }
   if (typeof window !== "undefined" && "speechSynthesis" in window) {
     window.speechSynthesis.cancel();
   }
 }
 
-export function speakAsJarvis(params: {
-  text: string;
+function speakWithBrowserFallback(params: {
+  clean: string;
   persona: AssistantVoicePersona;
   onStart?: () => void;
   onEnd?: () => void;
   onError?: () => void;
 }): boolean {
   if (typeof window === "undefined" || !("speechSynthesis" in window)) {
+    params.onEnd?.();
     return false;
   }
 
   window.speechSynthesis.cancel();
-  const clean = params.text.replace(/[*_`#]/g, "").trim();
-  if (!clean) return false;
-
-  const utterance = new SpeechSynthesisUtterance(clean);
+  const utterance = new SpeechSynthesisUtterance(params.clean);
   const voices = window.speechSynthesis.getVoices();
   const chosen = selectJarvisHindiVoice(voices, params.persona);
 
@@ -97,7 +114,6 @@ export function speakAsJarvis(params: {
     utterance.lang = params.persona === "jarvis_hindi" ? "hi-IN" : "en-IN";
   }
 
-  // Composed, calm, slightly deep JARVIS delivery cadence
   utterance.rate = 0.97;
   utterance.pitch = 0.86;
   utterance.volume = 1.0;
@@ -107,6 +123,71 @@ export function speakAsJarvis(params: {
   utterance.onerror = () => params.onError?.();
 
   window.speechSynthesis.speak(utterance);
+  return true;
+}
+
+/**
+ * Plays natural neural Hindi JARVIS voice via Gemini 2.5 Flash Free-Tier TTS
+ * (`/api/assistant/tts`), with seamless fallback to browser SpeechSynthesis if offline/429.
+ */
+export function speakAsJarvis(params: {
+  text: string;
+  persona: AssistantVoicePersona;
+  onStart?: () => void;
+  onEnd?: () => void;
+  onError?: () => void;
+}): boolean {
+  if (typeof window === "undefined") return false;
+
+  cancelJarvisSpeech();
+  const clean = params.text.replace(/[*_`#]/g, "").trim();
+  if (!clean) return false;
+
+  const controller = new AbortController();
+  activeTtsAbort = controller;
+
+  void (async () => {
+    try {
+      const res = await fetch("/api/assistant/tts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: clean, persona: params.persona }),
+        signal: controller.signal,
+      });
+
+      if (!res.ok) {
+        if (!controller.signal.aborted) {
+          speakWithBrowserFallback({ ...params, clean });
+        }
+        return;
+      }
+
+      const blob = await res.blob();
+      if (controller.signal.aborted) return;
+
+      const url = URL.createObjectURL(blob);
+      activeAudioUrl = url;
+      const audio = new Audio(url);
+      activeAudioEl = audio;
+
+      audio.onplay = () => params.onStart?.();
+      audio.onended = () => {
+        cancelJarvisSpeech();
+        params.onEnd?.();
+      };
+      audio.onerror = () => {
+        cancelJarvisSpeech();
+        speakWithBrowserFallback({ ...params, clean });
+      };
+
+      await audio.play();
+    } catch {
+      if (!controller.signal.aborted) {
+        speakWithBrowserFallback({ ...params, clean });
+      }
+    }
+  })();
+
   return true;
 }
 

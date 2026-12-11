@@ -71,7 +71,11 @@
     return (config.backendUrl || "http://localhost:3000").replace(/\/+$/, "");
   }
 
-  // --- Hindi JARVIS Free SpeechSynthesis Engine ---
+  // --- Hindi JARVIS Neural TTS (Gemini 2.5 Flash Free-Tier) + Free Browser Fallback ---
+  let activeAudio = null;
+  let activeAudioUrl = null;
+  let activeTtsAbort = null;
+
   function selectJarvisVoice(persona) {
     const voices = window.speechSynthesis ? window.speechSynthesis.getVoices() : [];
     if (!voices.length) return null;
@@ -94,20 +98,30 @@
   }
 
   function cancelSpeech() {
+    if (activeTtsAbort) {
+      activeTtsAbort.abort();
+      activeTtsAbort = null;
+    }
+    if (activeAudio) {
+      try {
+        activeAudio.pause();
+        activeAudio.src = "";
+      } catch {}
+      activeAudio = null;
+    }
+    if (activeAudioUrl) {
+      URL.revokeObjectURL(activeAudioUrl);
+      activeAudioUrl = null;
+    }
     if (window.speechSynthesis) window.speechSynthesis.cancel();
   }
 
-  function speakJarvis(text, onDone) {
-    if (config.muted || !window.speechSynthesis) {
+  function speakBrowserFallback(clean, onDone) {
+    if (!window.speechSynthesis) {
       onDone && onDone();
       return;
     }
-    cancelSpeech();
-    const clean = String(text || "").replace(/[*_`#]/g, "").trim();
-    if (!clean) {
-      onDone && onDone();
-      return;
-    }
+    window.speechSynthesis.cancel();
     const u = new SpeechSynthesisUtterance(clean);
     const v = selectJarvisVoice(config.persona);
     if (v) {
@@ -122,6 +136,54 @@
     u.onend = () => onDone && onDone();
     u.onerror = () => onDone && onDone();
     window.speechSynthesis.speak(u);
+  }
+
+  function speakJarvis(text, onDone) {
+    if (config.muted) {
+      onDone && onDone();
+      return;
+    }
+    cancelSpeech();
+    const clean = String(text || "").replace(/[*_`#]/g, "").trim();
+    if (!clean) {
+      onDone && onDone();
+      return;
+    }
+
+    const controller = new AbortController();
+    activeTtsAbort = controller;
+
+    (async () => {
+      try {
+        const res = await fetch(`${baseUrl()}/api/assistant/tts`, {
+          method: "POST",
+          headers: authHeaders(),
+          body: JSON.stringify({ text: clean, persona: config.persona }),
+          signal: controller.signal,
+        });
+        if (!res.ok) {
+          if (!controller.signal.aborted) speakBrowserFallback(clean, onDone);
+          return;
+        }
+        const blob = await res.blob();
+        if (controller.signal.aborted) return;
+
+        activeAudioUrl = URL.createObjectURL(blob);
+        activeAudio = new Audio(activeAudioUrl);
+        activeAudio.onplay = () => setConvState("speaking");
+        activeAudio.onended = () => {
+          cancelSpeech();
+          onDone && onDone();
+        };
+        activeAudio.onerror = () => {
+          cancelSpeech();
+          speakBrowserFallback(clean, onDone);
+        };
+        await activeAudio.play();
+      } catch {
+        if (!controller.signal.aborted) speakBrowserFallback(clean, onDone);
+      }
+    })();
   }
 
   // --- Render Conversation ---

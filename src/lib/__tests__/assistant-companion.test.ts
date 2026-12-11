@@ -14,6 +14,7 @@ import {
 } from "@/lib/assistant/tools";
 import { isAssistantRequestAuthorized } from "@/lib/assistant/http";
 import { selectJarvisHindiVoice } from "@/lib/assistant/voice-engine";
+import { pcmToWavBuffer, VERIFIED_FREE_TTS_MODEL } from "@/lib/assistant/tts";
 
 describe("MeetFlow AI — Free-Tier Enforcement, Quota Guard & Security", () => {
   const origModel = process.env.MEETFLOW_ASSISTANT_MODEL;
@@ -135,5 +136,14 @@ describe("MeetFlow AI — Free-Tier Enforcement, Quota Guard & Security", () => 
     expect(schedule.date).toBe(briefing.today);
     expect(Array.isArray(schedule.scheduledTasks)).toBe(true);
     expect(Array.isArray(schedule.dueTasks)).toBe(true);
+  });
+
+  it("wraps raw 24kHz PCM audio into a valid RIFF WAV buffer for free neural TTS", () => {
+    expect(VERIFIED_FREE_TTS_MODEL).toBe("gemini-2.5-flash-preview-tts");
+    const pcm = Buffer.alloc(1600, 0);
+    const wav = pcmToWavBuffer(pcm, 24000, 1, 16);
+    expect(wav.toString("ascii", 0, 4)).toBe("RIFF");
+    expect(wav.toString("ascii", 8, 12)).toBe("WAVE");
+    expect(wav.length).toBe(44 + 1600);
   });
 });
