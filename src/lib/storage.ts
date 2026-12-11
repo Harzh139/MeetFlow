@@ -4,6 +4,9 @@ import path from "path";
 import crypto from "crypto";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import type {
+  AssistantMessageRecord,
+} from "@/types/assistant";
+import type {
   ArcadeAllowanceStatus,
   ArcadeGameId,
   ArcadeScoreRecord,
@@ -49,6 +52,7 @@ interface LocalDatabase {
   wisprPendingStates: WisprOAuthPendingState[];
   arcadeSessions: ArcadeSessionRecord[];
   arcadeScores: ArcadeScoreRecord[];
+  assistantMessages: AssistantMessageRecord[];
 }
 
 const IS_SERVERLESS = Boolean(
@@ -159,6 +163,9 @@ async function readLocalDb(): Promise<LocalDatabase> {
       arcadeScores: Array.isArray(parsed.arcadeScores)
         ? parsed.arcadeScores
         : [],
+      assistantMessages: Array.isArray(parsed.assistantMessages)
+        ? parsed.assistantMessages
+        : [],
     };
   } catch (err: unknown) {
     const code = (err as NodeJS.ErrnoException)?.code;
@@ -175,6 +182,7 @@ async function readLocalDb(): Promise<LocalDatabase> {
         wisprPendingStates: [],
         arcadeSessions: [],
         arcadeScores: [],
+        assistantMessages: [],
       };
       await writeLocalDb(initial);
       return initial;
@@ -1821,4 +1829,132 @@ export async function mutateArcadeSession(params: {
       shouldPause: false,
     };
   });
+}
+
+
+// ---------------------------------------------------------------------------
+// MeetFlow AI Companion — Shared Conversation Memory (Web + Desktop)
+// ---------------------------------------------------------------------------
+
+export async function listAssistantMessages(
+  limit = 40
+): Promise<AssistantMessageRecord[]> {
+  const supabase = getSupabaseClient();
+  if (supabase) {
+    const { data, error } = await supabase
+      .from("assistant_messages")
+      .select("*")
+      .order("created_at", { ascending: false })
+      .limit(limit);
+    if (!error && data) {
+      return data
+        .map((row) => ({
+          id: String(row.id),
+          role: row.role as "user" | "assistant",
+          content: String(row.content),
+          spokenText: row.spoken_text ? String(row.spoken_text) : undefined,
+          source: (row.source as "web" | "desktop") ?? "web",
+          mode: (row.mode as "text" | "voice") ?? "text",
+          toolsUsed: Array.isArray(row.tools_used)
+            ? (row.tools_used as string[])
+            : [],
+          pendingAction:
+            (row.pending_action as AssistantMessageRecord["pendingAction"]) ??
+            null,
+          actionStatus:
+            (row.action_status as AssistantMessageRecord["actionStatus"]) ??
+            null,
+          createdAt: String(row.created_at),
+        }))
+        .reverse();
+    }
+  }
+
+  const db = await readLocalDb();
+  return db.assistantMessages.slice(-limit);
+}
+
+export async function appendAssistantMessage(
+  input: Omit<AssistantMessageRecord, "id" | "createdAt">
+): Promise<AssistantMessageRecord> {
+  const record: AssistantMessageRecord = {
+    ...input,
+    id: crypto.randomUUID(),
+    createdAt: new Date().toISOString(),
+  };
+
+  const supabase = getSupabaseClient();
+  if (supabase) {
+    const { error } = await supabase.from("assistant_messages").insert({
+      id: record.id,
+      role: record.role,
+      content: record.content,
+      spoken_text: record.spokenText ?? null,
+      source: record.source,
+      mode: record.mode,
+      tools_used: record.toolsUsed ?? [],
+      pending_action: record.pendingAction ?? null,
+      action_status: record.actionStatus ?? null,
+      created_at: record.createdAt,
+    });
+    if (!error) return record;
+  }
+
+  const db = await readLocalDb();
+  db.assistantMessages.push(record);
+  db.assistantMessages = db.assistantMessages.slice(-100);
+  await writeLocalDb(db);
+  return record;
+}
+
+export async function findPendingActionMessage(
+  actionId: string
+): Promise<AssistantMessageRecord | null> {
+  const messages = await listAssistantMessages(50);
+  return (
+    messages.find(
+      (m) =>
+        m.pendingAction?.actionId === actionId &&
+        m.actionStatus === "pending"
+    ) ?? null
+  );
+}
+
+export async function updateAssistantMessageActionStatus(
+  messageId: string,
+  actionStatus: "confirmed" | "denied"
+): Promise<void> {
+  const supabase = getSupabaseClient();
+  if (supabase) {
+    const { error } = await supabase
+      .from("assistant_messages")
+      .update({ action_status: actionStatus })
+      .eq("id", messageId);
+    if (!error) return;
+  }
+
+  const db = await readLocalDb();
+  const idx = db.assistantMessages.findIndex((m) => m.id === messageId);
+  if (idx !== -1) {
+    db.assistantMessages[idx] = {
+      ...db.assistantMessages[idx],
+      actionStatus,
+    };
+    await writeLocalDb(db);
+  }
+}
+
+export async function clearAssistantMessages(): Promise<void> {
+  const supabase = getSupabaseClient();
+  if (supabase) {
+    const { error } = await supabase
+      .from("assistant_messages")
+      .delete()
+      .neq("id", "00000000-0000-0000-0000-000000000000");
+    if (!error) return;
+  }
+
+  const db = await readLocalDb();
+  db.assistantMessages = [];
+  await writeLocalDb(db);
 }

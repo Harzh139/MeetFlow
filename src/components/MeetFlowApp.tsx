@@ -33,6 +33,7 @@ import { CalendarView } from "@/components/CalendarView";
 import { InsightsView } from "@/components/InsightsView";
 import { ArcadeView } from "@/components/arcade/ArcadeView";
 import { SettingsView } from "@/components/SettingsView";
+import { MeetFlowAssistantPanel } from "@/components/assistant/MeetFlowAssistantPanel";
 
 type ActiveNav =
   | "overview"
@@ -104,6 +105,7 @@ export function MeetFlowApp() {
   const [loading, setLoading] = useState(true);
   const [rollingOver, setRollingOver] = useState(false);
   const [toast, setToast] = useState<ToastMessage | null>(null);
+  const [assistantOpen, setAssistantOpen] = useState(false);
 
   // Sync theme & accent CSS tokens to <html>
   useEffect(() => {
@@ -859,6 +861,26 @@ export function MeetFlowApp() {
           )}
         </div>
       </main>
+
+      {/* MeetFlow AI Floating Orb Launcher (Web App) */}
+      {!assistantOpen && (
+        <button
+          type="button"
+          onClick={() => setAssistantOpen(true)}
+          className="fixed bottom-5 right-5 z-40 flex h-14 w-14 items-center justify-center rounded-full text-white shadow-[0_0_28px_rgba(139,92,246,0.55)] transition hover:scale-105 active:scale-95"
+          style={{ background: "var(--mf-accent-gradient)" }}
+          aria-label="Open MeetFlow AI Assistant"
+          title="Open MeetFlow AI (JARVIS)"
+        >
+          <Sparkles className="h-6 w-6" />
+        </button>
+      )}
+
+      <MeetFlowAssistantPanel
+        open={assistantOpen}
+        onClose={() => setAssistantOpen(false)}
+        onDataMutated={() => fetchAllData(false)}
+      />
 
       {/* Toast Notification */}
       {toast && (

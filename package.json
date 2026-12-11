@@ -8,7 +8,9 @@
     "start": "next start",
     "lint": "next lint",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "desktop:dev": "npm --prefix desktop run dev",
+    "desktop:build:win": "npm --prefix desktop run build:win"
   },
   "dependencies": {
     "@google/genai": "^1.0.0",

@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src http://localhost:* http://127.0.0.1:* https://*;"
+    />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>MeetFlow AI Companion</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <!-- Collapsed Floating Orb View -->
+    <div id="orb-view" class="orb-container" title="Click to open MeetFlow AI · Drag to move">
+      <div id="floating-orb" class="floating-orb" role="button" tabindex="0" aria-label="Open MeetFlow AI">
+        <div class="orb-ring"></div>
+        <div class="orb-core">
+          <span class="orb-glyph">✦</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Expanded Companion Panel -->
+    <div id="panel-view" class="panel hidden">
+      <header class="panel-header">
+        <div class="brand">
+          <div class="brand-dot" id="conn-dot"></div>
+          <div>
+            <div class="brand-title">MeetFlow AI</div>
+            <div class="brand-sub" id="quota-label">Free Tier · Connecting...</div>
+          </div>
+        </div>
+        <div class="header-actions">
+          <select id="persona-select" class="mini-select" title="Voice persona">
+            <option value="jarvis_hinglish">JARVIS Hinglish</option>
+            <option value="jarvis_hindi">JARVIS Hindi</option>
+            <option value="jarvis_english">JARVIS English</option>
+          </select>
+          <button id="btn-mute" class="icon-btn" title="Mute / Unmute">🔊</button>
+          <button id="btn-settings" class="icon-btn" title="Connection settings">⚙</button>
+          <button id="btn-collapse" class="icon-btn" title="Collapse to orb">━</button>
+          <button id="btn-hide" class="icon-btn" title="Hide to tray">✕</button>
+        </div>
+      </header>
+
+      <!-- Settings Drawer -->
+      <div id="settings-drawer" class="settings-drawer hidden">
+        <label class="field-label">
+          MeetFlow Backend URL
+          <input id="input-backend-url" type="url" class="field-input" placeholder="http://localhost:3000" />
+        </label>
+        <label class="field-label">
+          Companion Auth Token (optional)
+          <input id="input-token" type="password" class="field-input" placeholder="MEETFLOW_COMPANION_TOKEN" />
+        </label>
+        <div class="settings-actions">
+          <button id="btn-save-settings" class="btn-primary">Save &amp; Reconnect</button>
+          <button id="btn-clear-chat" class="btn-secondary">Clear Chat</button>
+          <button id="btn-quit" class="btn-danger">Quit</button>
+        </div>
+      </div>
+
+      <!-- Central Animated Voice Stage -->
+      <section class="voice-stage">
+        <button id="voice-orb" class="voice-orb state-idle" aria-label="Start or stop voice">
+          <span id="voice-orb-icon">🎙</span>
+        </button>
+        <div id="state-text" class="state-text">Ready — Click orb or Alt+Shift+L</div>
+        <div id="live-transcript" class="live-transcript hidden"></div>
+        <button id="btn-interrupt" class="btn-interrupt hidden">Stop Speaking</button>
+      </section>
+
+      <!-- Messages -->
+      <main id="messages" class="messages"></main>
+
+      <!-- Text Input -->
+      <form id="chat-form" class="chat-form">
+        <input
+          id="chat-input"
+          type="text"
+          class="chat-input"
+          placeholder="Ask MeetFlow AI (JARVIS)..."
+          autocomplete="off"
+        />
+        <button type="submit" id="btn-send" class="btn-send" aria-label="Send">➤</button>
+      </form>
+    </div>
+
+    <script src="./renderer.js"></script>
+  </body>
+</html>
