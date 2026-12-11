@@ -862,23 +862,16 @@ export function MeetFlowApp() {
         </div>
       </main>
 
-      {/* MeetFlow AI Floating Orb Launcher (Web App) */}
-      {!assistantOpen && (
-        <button
-          type="button"
-          onClick={() => setAssistantOpen(true)}
-          className="fixed bottom-5 right-5 z-40 flex h-14 w-14 items-center justify-center rounded-full text-white shadow-[0_0_28px_rgba(139,92,246,0.55)] transition hover:scale-105 active:scale-95"
-          style={{ background: "var(--mf-accent-gradient)" }}
-          aria-label="Open MeetFlow AI Assistant"
-          title="Open MeetFlow AI (JARVIS)"
-        >
-          <Sparkles className="h-6 w-6" />
-        </button>
-      )}
-
+      {/* MeetFlow AI Persistent Floating Companion (follows across every screen) */}
       <MeetFlowAssistantPanel
         open={assistantOpen}
-        onClose={() => setAssistantOpen(false)}
+        onOpenChange={setAssistantOpen}
+        activeContext={{
+          view: activeNav,
+          selectedMeetingId,
+          selectedMeetingTitle:
+            meetings.find((m) => m.id === selectedMeetingId)?.title ?? null,
+        }}
         onDataMutated={() => fetchAllData(false)}
       />
 

@@ -26,6 +26,13 @@ const ChatRequestSchema = z.object({
     .enum(["jarvis_hinglish", "jarvis_hindi", "jarvis_english"])
     .optional()
     .default("jarvis_hinglish"),
+  activeContext: z
+    .object({
+      view: z.string().max(40).optional(),
+      selectedMeetingId: z.string().max(100).nullable().optional(),
+      selectedMeetingTitle: z.string().max(200).nullable().optional(),
+    })
+    .optional(),
 });
 
 export async function OPTIONS(request: Request) {
@@ -94,6 +101,7 @@ export async function POST(request: Request) {
       userIdentity: settings.userIdentity,
       timezone: settings.timezone,
       persona: parsed.data.persona,
+      activeContext: parsed.data.activeContext,
     });
 
     const assistantMsg = await appendAssistantMessage({

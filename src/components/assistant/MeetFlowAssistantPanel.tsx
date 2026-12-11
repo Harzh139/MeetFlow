@@ -6,6 +6,7 @@ import {
   Loader2,
   Mic,
   MicOff,
+  Minus,
   PhoneOff,
   Send,
   Sparkles,
@@ -29,7 +30,12 @@ import {
 
 interface MeetFlowAssistantPanelProps {
   open: boolean;
-  onClose: () => void;
+  onOpenChange: (open: boolean) => void;
+  activeContext: {
+    view: string;
+    selectedMeetingId?: string | null;
+    selectedMeetingTitle?: string | null;
+  };
   onDataMutated?: () => Promise<void>;
 }
 
@@ -45,7 +51,8 @@ const STATE_LABEL: Record<AssistantConversationState, string> = {
 
 export function MeetFlowAssistantPanel({
   open,
-  onClose,
+  onOpenChange,
+  activeContext,
   onDataMutated,
 }: MeetFlowAssistantPanelProps) {
   const [messages, setMessages] = useState<AssistantMessageRecord[]>([]);
@@ -59,6 +66,77 @@ export function MeetFlowAssistantPanel({
   const [liveTranscript, setLiveTranscript] = useState("");
   const [voiceError, setVoiceError] = useState<string | null>(null);
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
+
+  // Draggable orb position (persisted across page visits & follows across all tabs)
+  const [orbPos, setOrbPos] = useState<{ x: number; y: number } | null>(null);
+  const dragRef = useRef<{
+    dragging: boolean;
+    moved: boolean;
+    offsetX: number;
+    offsetY: number;
+  }>({ dragging: false, moved: false, offsetX: 0, offsetY: 0 });
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    try {
+      const saved = window.localStorage.getItem("meetflow_web_orb_pos");
+      if (saved) {
+        const parsed = JSON.parse(saved) as { x: number; y: number };
+        if (typeof parsed.x === "number" && typeof parsed.y === "number") {
+          setOrbPos({
+            x: Math.max(12, Math.min(parsed.x, window.innerWidth - 72)),
+            y: Math.max(12, Math.min(parsed.y, window.innerHeight - 72)),
+          });
+          return;
+        }
+      }
+    } catch {
+      // Fallback to bottom-right
+    }
+    setOrbPos({
+      x: Math.max(12, window.innerWidth - 84),
+      y: Math.max(12, window.innerHeight - 84),
+    });
+  }, []);
+
+  useEffect(() => {
+    function onPointerMove(e: PointerEvent) {
+      if (!dragRef.current.dragging) return;
+      const nextX = Math.max(
+        12,
+        Math.min(e.clientX - dragRef.current.offsetX, window.innerWidth - 72)
+      );
+      const nextY = Math.max(
+        12,
+        Math.min(e.clientY - dragRef.current.offsetY, window.innerHeight - 72)
+      );
+      dragRef.current.moved = true;
+      setOrbPos({ x: nextX, y: nextY });
+    }
+    function onPointerUp() {
+      if (!dragRef.current.dragging) return;
+      dragRef.current.dragging = false;
+      setOrbPos((curr) => {
+        if (curr) {
+          try {
+            window.localStorage.setItem(
+              "meetflow_web_orb_pos",
+              JSON.stringify(curr)
+            );
+          } catch {
+            // Ignore
+          }
+        }
+        return curr;
+      });
+    }
+    window.addEventListener("pointermove", onPointerMove);
+    window.addEventListener("pointerup", onPointerUp);
+    return () => {
+      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("pointerup", onPointerUp);
+    };
+  }, []);
 
   const recognitionRef = useRef<BrowserSpeechRecognitionLike | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -88,14 +166,9 @@ export function MeetFlowAssistantPanel({
   useEffect(() => {
     if (open) {
       void loadHistory();
-      // Pre-load OS voices in Chromium
       if (typeof window !== "undefined" && "speechSynthesis" in window) {
         window.speechSynthesis.getVoices();
       }
-    } else {
-      cancelJarvisSpeech();
-      recognitionRef.current?.abort();
-      recognitionRef.current = null;
     }
   }, [open, loadHistory]);
 
@@ -144,6 +217,7 @@ export function MeetFlowAssistantPanel({
             source: "web",
             mode,
             persona,
+            activeContext,
           }),
         });
 
@@ -189,7 +263,7 @@ export function MeetFlowAssistantPanel({
         setVoiceError("Could not reach MeetFlow backend. Check connection.");
       }
     },
-    [persona, muted]
+    [persona, muted, activeContext]
   );
 
   const startListening = useCallback(() => {
@@ -318,10 +392,55 @@ export function MeetFlowAssistantPanel({
     cancelJarvisSpeech();
     stopListening();
     setConvState("idle");
-    onClose();
+    onOpenChange(false);
   }
 
-  if (!open) return null;
+  // Collapsed Draggable Floating Orb (follows user across every screen & keeps live voice active!)
+  if (!open) {
+    return (
+      <button
+        type="button"
+        onPointerDown={(e) => {
+          const rect = e.currentTarget.getBoundingClientRect();
+          dragRef.current = {
+            dragging: true,
+            moved: false,
+            offsetX: e.clientX - rect.left,
+            offsetY: e.clientY - rect.top,
+          };
+        }}
+        onClick={() => {
+          if (!dragRef.current.moved) {
+            onOpenChange(true);
+          }
+        }}
+        style={
+          orbPos
+            ? {
+                left: `${orbPos.x}px`,
+                top: `${orbPos.y}px`,
+                background: "var(--mf-accent-gradient)",
+              }
+            : {
+                right: "20px",
+                bottom: "20px",
+                background: "var(--mf-accent-gradient)",
+              }
+        }
+        className={`fixed z-50 flex h-14 w-14 cursor-grab items-center justify-center rounded-full text-white shadow-[0_0_28px_rgba(139,92,246,0.65)] transition-transform hover:scale-105 active:cursor-grabbing ${
+          convState === "speaking"
+            ? "ring-4 ring-emerald-400/50 animate-pulse"
+            : convState === "listening"
+              ? "ring-4 ring-rose-400/60 animate-pulse"
+              : ""
+        }`}
+        aria-label="Open MeetFlow AI Companion"
+        title="Click to open MeetFlow AI · Drag anywhere on screen"
+      >
+        <Sparkles className="h-6 w-6" />
+      </button>
+    );
+  }
 
   return (
     <div
@@ -349,9 +468,12 @@ export function MeetFlowAssistantPanel({
               MeetFlow AI
             </div>
             <div className="text-[10px] text-[var(--mf-text-muted)]">
-              {quota
-                ? `${quota.activeModel} · Free Tier (${quota.requestsToday}/${quota.maxRequestsPerDay})`
-                : "Free Tier Assistant"}
+              Following: <span className="capitalize text-[var(--mf-accent-text)]">{activeContext.view}</span>
+              {activeContext.selectedMeetingTitle
+                ? ` · ${activeContext.selectedMeetingTitle.slice(0, 18)}`
+                : quota
+                  ? ` · ${quota.activeModel}`
+                  : ""}
             </div>
           </div>
         </div>
@@ -395,9 +517,19 @@ export function MeetFlowAssistantPanel({
           </button>
           <button
             type="button"
+            onClick={() => onOpenChange(false)}
+            className="rounded-lg p-1.5 text-[var(--mf-text-muted)] hover:bg-[var(--mf-surface-hover)] hover:text-[var(--mf-text)]"
+            aria-label="Minimize to floating orb"
+            title="Minimize to floating orb (keeps voice active)"
+          >
+            <Minus className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
             onClick={handleEndConversation}
             className="rounded-lg p-1.5 text-[var(--mf-text-muted)] hover:bg-[var(--mf-surface-hover)] hover:text-[var(--mf-text)]"
             aria-label="Close MeetFlow AI"
+            title="End conversation"
           >
             <X className="h-4 w-4" />
           </button>

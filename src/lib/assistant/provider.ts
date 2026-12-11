@@ -130,6 +130,11 @@ export function buildAssistantSystemPrompt(params: {
   today: string;
   timezone: string;
   persona: AssistantVoicePersona;
+  activeContext?: {
+    view?: string;
+    selectedMeetingId?: string | null;
+    selectedMeetingTitle?: string | null;
+  };
 }): string {
   const personaStyle =
     params.persona === "jarvis_hindi"
@@ -152,10 +157,19 @@ export function buildAssistantSystemPrompt(params: {
             "- Keep answers concise (2-4 crisp sentences for voice clarity) unless the user asks for a full breakdown.",
           ];
 
+  const contextLine = params.activeContext?.view
+    ? `User's current MeetFlow screen: "${params.activeContext.view}"${
+        params.activeContext.selectedMeetingTitle
+          ? ` (currently inspecting meeting "${params.activeContext.selectedMeetingTitle}", id: ${params.activeContext.selectedMeetingId})`
+          : ""
+      }. Use this when the user says "this meeting", "this page", or "here".`
+    : "";
+
   return [
     "You are MeetFlow AI — a persistent, voice-enabled personal productivity assistant living on the user's desktop.",
     `Current user: ${params.userIdentity}`,
     `Today's date: ${params.today} (${params.timezone})`,
+    ...(contextLine ? [contextLine] : []),
     "",
     ...personaStyle,
     "",
@@ -542,6 +556,11 @@ export async function runMeetFlowAssistantTurn(params: {
   userIdentity: string;
   timezone: string;
   persona: AssistantVoicePersona;
+  activeContext?: {
+    view?: string;
+    selectedMeetingId?: string | null;
+    selectedMeetingTitle?: string | null;
+  };
 }): Promise<AssistantTurnResult> {
   const today = getTodayDateString(new Date(), params.timezone);
   const apiKey = process.env.GEMINI_API_KEY?.trim();
@@ -572,6 +591,7 @@ export async function runMeetFlowAssistantTurn(params: {
     today,
     timezone: params.timezone,
     persona: params.persona,
+    activeContext: params.activeContext,
   });
 
   // Keep context lean (last 8 turns) to stay well within free-tier TPM limits
