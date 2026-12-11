@@ -1,18 +1,190 @@
 @import "tailwindcss";
 
-:root {
-  --background: #f8fafc;
-  --foreground: #0f172a;
+/* ============================================================================
+ * MeetFlow Design System Tokens — Dark-First Linear/Notion-Inspired Aesthetic
+ * ============================================================================ */
+
+:root,
+[data-theme="dark"] {
+  --mf-bg: #09090d;
+  --mf-bg-subtle: #0e0e14;
+  --mf-surface: #12121a;
+  --mf-surface-elevated: #171722;
+  --mf-surface-hover: #1d1d2b;
+  --mf-border: rgba(255, 255, 255, 0.08);
+  --mf-border-strong: rgba(255, 255, 255, 0.14);
+  --mf-text: #f4f4f8;
+  --mf-text-secondary: #a1a1b5;
+  --mf-text-muted: #6e6e85;
+  --mf-shadow-card: 0 1px 2px rgba(0, 0, 0, 0.4), 0 8px 24px -12px rgba(0, 0, 0, 0.5);
+  --mf-shadow-glow: 0 0 0 1px rgba(139, 92, 246, 0.25), 0 12px 32px -8px rgba(124, 58, 237, 0.22);
+  --mf-ring: rgba(139, 92, 246, 0.45);
+  --mf-radius-card: 16px;
+  --mf-radius-control: 10px;
+  --mf-scrollbar: rgba(255, 255, 255, 0.14);
+  --mf-scrollbar-hover: rgba(255, 255, 255, 0.24);
+  color-scheme: dark;
 }
 
+[data-theme="light"] {
+  --mf-bg: #f6f7fb;
+  --mf-bg-subtle: #eef0f6;
+  --mf-surface: #ffffff;
+  --mf-surface-elevated: #ffffff;
+  --mf-surface-hover: #f3f4f9;
+  --mf-border: rgba(15, 23, 42, 0.09);
+  --mf-border-strong: rgba(15, 23, 42, 0.16);
+  --mf-text: #0f172a;
+  --mf-text-secondary: #475569;
+  --mf-text-muted: #64748b;
+  --mf-shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04), 0 8px 24px -12px rgba(15, 23, 42, 0.08);
+  --mf-shadow-glow: 0 0 0 1px rgba(124, 58, 237, 0.22), 0 12px 28px -10px rgba(124, 58, 237, 0.16);
+  --mf-ring: rgba(124, 58, 237, 0.35);
+  --mf-scrollbar: rgba(15, 23, 42, 0.16);
+  --mf-scrollbar-hover: rgba(15, 23, 42, 0.28);
+  color-scheme: light;
+}
+
+/* Accent Themes */
+:root,
+[data-accent="violet"] {
+  --mf-accent: #8b5cf6;
+  --mf-accent-strong: #7c3aed;
+  --mf-accent-soft: rgba(139, 92, 246, 0.14);
+  --mf-accent-border: rgba(139, 92, 246, 0.32);
+  --mf-accent-text: #c4b5fd;
+  --mf-accent-gradient: linear-gradient(135deg, #7c3aed 0%, #6366f1 100%);
+}
+
+[data-accent="indigo"] {
+  --mf-accent: #6366f1;
+  --mf-accent-strong: #4f46e5;
+  --mf-accent-soft: rgba(99, 102, 241, 0.14);
+  --mf-accent-border: rgba(99, 102, 241, 0.32);
+  --mf-accent-text: #a5b4fc;
+  --mf-accent-gradient: linear-gradient(135deg, #4f46e5 0%, #3b82f6 100%);
+}
+
+[data-accent="cyan"] {
+  --mf-accent: #06b6d4;
+  --mf-accent-strong: #0891b2;
+  --mf-accent-soft: rgba(6, 182, 212, 0.14);
+  --mf-accent-border: rgba(6, 182, 212, 0.32);
+  --mf-accent-text: #67e8f9;
+  --mf-accent-gradient: linear-gradient(135deg, #0891b2 0%, #6366f1 100%);
+}
+
+[data-accent="emerald"] {
+  --mf-accent: #10b981;
+  --mf-accent-strong: #059669;
+  --mf-accent-soft: rgba(16, 185, 129, 0.14);
+  --mf-accent-border: rgba(16, 185, 129, 0.32);
+  --mf-accent-text: #6ee7b7;
+  --mf-accent-gradient: linear-gradient(135deg, #059669 0%, #0d9488 100%);
+}
+
+[data-theme="light"] [data-accent="violet"],
+[data-theme="light"]:root {
+  --mf-accent-text: #6d28d9;
+}
+[data-theme="light"][data-accent="indigo"] {
+  --mf-accent-text: #4338ca;
+}
+[data-theme="light"][data-accent="cyan"] {
+  --mf-accent-text: #0e7490;
+}
+[data-theme="light"][data-accent="emerald"] {
+  --mf-accent-text: #047857;
+}
+
+* {
+  border-color: var(--mf-border);
+}
+
+html,
 body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  background-color: var(--mf-bg);
+  color: var(--mf-text);
+  font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+    "Helvetica Neue", Arial, sans-serif;
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 
-/* Subtle custom scrollbars */
+/* Reusable semantic surfaces & controls */
+.mf-card {
+  background-color: var(--mf-surface);
+  border: 1px solid var(--mf-border);
+  border-radius: var(--mf-radius-card);
+  box-shadow: var(--mf-shadow-card);
+}
+
+.mf-card-hover {
+  transition: border-color 160ms ease, background-color 160ms ease, transform 160ms ease;
+}
+.mf-card-hover:hover {
+  border-color: var(--mf-border-strong);
+  background-color: var(--mf-surface-elevated);
+}
+
+.mf-intelligence-panel {
+  background: radial-gradient(
+      120% 100% at 0% 0%,
+      var(--mf-accent-soft) 0%,
+      transparent 58%
+    ),
+    var(--mf-surface);
+  border: 1px solid var(--mf-accent-border);
+  border-radius: var(--mf-radius-card);
+  box-shadow: var(--mf-shadow-glow);
+}
+
+.mf-input {
+  background-color: var(--mf-bg-subtle);
+  border: 1px solid var(--mf-border-strong);
+  color: var(--mf-text);
+  border-radius: var(--mf-radius-control);
+  transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+.mf-input::placeholder {
+  color: var(--mf-text-muted);
+}
+.mf-input:focus {
+  outline: none;
+  border-color: var(--mf-accent);
+  box-shadow: 0 0 0 3px var(--mf-accent-soft);
+}
+
+.mf-btn-primary {
+  background: var(--mf-accent-gradient);
+  color: #ffffff;
+  border-radius: var(--mf-radius-control);
+  transition: filter 150ms ease, transform 120ms ease, opacity 150ms ease;
+}
+.mf-btn-primary:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+.mf-btn-primary:active:not(:disabled) {
+  transform: scale(0.99);
+}
+
+.mf-btn-secondary {
+  background-color: var(--mf-surface-elevated);
+  border: 1px solid var(--mf-border-strong);
+  color: var(--mf-text);
+  border-radius: var(--mf-radius-control);
+  transition: background-color 150ms ease, border-color 150ms ease;
+}
+.mf-btn-secondary:hover:not(:disabled) {
+  background-color: var(--mf-surface-hover);
+}
+
+/* Tabular numbers for KPIs, scores, and countdowns */
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Custom subtle scrollbars */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -23,10 +195,10 @@ body {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #cbd5e1;
+  background: var(--mf-scrollbar);
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #94a3b8;
+  background: var(--mf-scrollbar-hover);
 }

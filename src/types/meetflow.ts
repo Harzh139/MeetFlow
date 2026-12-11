@@ -202,6 +202,51 @@ export interface NotificationPreferences {
   rolloverSummary: boolean;
 }
 
+export type ThemePreference = "dark" | "light";
+export type AccentPreference = "violet" | "indigo" | "cyan" | "emerald";
+export type ArcadeGameId =
+  | "snake"
+  | "2048"
+  | "tictactoe"
+  | "minesweeper"
+  | "reaction";
+
+export type ArcadeSessionEndReason =
+  | "paused"
+  | "closed"
+  | "limit_reached"
+  | "replaced_by_tab"
+  | "stale_timeout";
+
+export interface ArcadeSessionRecord {
+  id: string;
+  gameId: ArcadeGameId;
+  tabId: string;
+  startedAt: string;
+  lastHeartbeatAt: string;
+  endedAt: string | null;
+  endReason: ArcadeSessionEndReason | null;
+}
+
+export interface ArcadeScoreRecord {
+  gameId: ArcadeGameId;
+  bestScore: number;
+  stats: Record<string, number>;
+  updatedAt: string;
+}
+
+export interface ArcadeAllowanceStatus {
+  maxSeconds: number;
+  windowSeconds: number;
+  usedSeconds: number;
+  remainingSeconds: number;
+  isExhausted: boolean;
+  nextAvailableInSeconds: number | null;
+  nextMinuteInSeconds: number | null;
+  activeSession: ArcadeSessionRecord | null;
+  serverNow: string;
+}
+
 export interface UserSettings {
   userIdentity: string;
   timezone: string;
@@ -211,6 +256,9 @@ export interface UserSettings {
   syncIntervalMinutes: number;
   primaryModel: string;
   fallbackModel: string;
+  theme?: ThemePreference;
+  accentColor?: AccentPreference;
+  gamificationEnabled?: boolean;
   notifications: NotificationPreferences;
   updatedAt: string;
 }

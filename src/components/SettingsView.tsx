@@ -4,25 +4,36 @@ import React, { useEffect, useState } from "react";
 import {
   Bell,
   CheckCircle2,
-  Clock,
   Cpu,
+  Database,
   ExternalLink,
   Link2,
   Loader2,
+  Moon,
+  Palette,
   Play,
   RefreshCw,
   Save,
+  Shield,
   ShieldCheck,
+  Sun,
+  Trophy,
   Unlink,
+  User,
 } from "lucide-react";
 import type {
+  AccentPreference,
   SyncHistoryRecord,
+  SystemStatus,
+  ThemePreference,
   UserSettings,
   WisprConnectionPublicStatus,
 } from "@/types/meetflow";
+import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 
 interface SettingsViewProps {
   settings: UserSettings;
+  systemStatus: SystemStatus;
   onSaveSettings: (patch: Partial<UserSettings>) => Promise<void>;
   onSyncCompleted: () => Promise<void>;
   onToast: (text: string, tone?: "success" | "info" | "error") => void;
@@ -40,8 +51,20 @@ const COMMON_TIMEZONES = [
   "Australia/Sydney",
 ];
 
+const ACCENT_OPTIONS: Array<{
+  id: AccentPreference;
+  label: string;
+  swatch: string;
+}> = [
+  { id: "violet", label: "Violet", swatch: "#8b5cf6" },
+  { id: "indigo", label: "Indigo", swatch: "#6366f1" },
+  { id: "cyan", label: "Cyan", swatch: "#06b6d4" },
+  { id: "emerald", label: "Emerald", swatch: "#10b981" },
+];
+
 export function SettingsView({
   settings,
+  systemStatus,
   onSaveSettings,
   onSyncCompleted,
   onToast,
@@ -53,6 +76,7 @@ export function SettingsView({
   const [syncHistory, setSyncHistory] = useState<SyncHistoryRecord[]>([]);
   const [connectingWispr, setConnectingWispr] = useState(false);
   const [disconnectingWispr, setDisconnectingWispr] = useState(false);
+  const [confirmDisconnectOpen, setConfirmDisconnectOpen] = useState(false);
   const [testingWispr, setTestingWispr] = useState(false);
   const [wisprError, setWisprError] = useState<string | null>(null);
   const [wisprTestSummary, setWisprTestSummary] = useState<string | null>(null);
@@ -78,7 +102,7 @@ export function SettingsView({
   }
 
   useEffect(() => {
-    loadWisprAndSync();
+    void loadWisprAndSync();
   }, []);
 
   async function handleSubmit(e: React.FormEvent) {
@@ -89,6 +113,16 @@ export function SettingsView({
     } finally {
       setSaving(false);
     }
+  }
+
+  async function handleThemeChange(theme: ThemePreference) {
+    setForm((prev) => ({ ...prev, theme }));
+    await onSaveSettings({ theme });
+  }
+
+  async function handleAccentChange(accentColor: AccentPreference) {
+    setForm((prev) => ({ ...prev, accentColor }));
+    await onSaveSettings({ accentColor });
   }
 
   async function handleConnectWispr() {
@@ -161,6 +195,8 @@ export function SettingsView({
       const data = await res.json();
       if (res.ok) {
         setWisprStatus(data.status);
+        setConfirmDisconnectOpen(false);
+        await onSyncCompleted();
         onToast("Disconnected and revoked Wispr Flow session.", "info");
       }
     } finally {
@@ -182,7 +218,7 @@ export function SettingsView({
       }
       const rec = data.syncRecord as SyncHistoryRecord;
       onToast(
-        `Sync complete: ${rec.meetingsProcessed} processed, ${rec.tasksCreated} tasks created, ${rec.meetingsSkippedDuplicate} skipped as duplicates, ${rec.meetingsPendingTranscript} awaiting transcript.`,
+        `Sync complete: ${rec.meetingsProcessed} processed, ${rec.tasksCreated} tasks created, ${rec.meetingsSkippedDuplicate} skipped as duplicates.`,
         rec.status === "failed" ? "error" : "success"
       );
       await loadWisprAndSync();
@@ -200,211 +236,332 @@ export function SettingsView({
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-          Settings & Integrations
+        <h1 className="text-2xl font-semibold tracking-tight text-[var(--mf-text)]">
+          Settings
         </h1>
-        <p className="mt-0.5 text-sm text-slate-500">
-          Configure Wispr Flow MCP synchronization, Gemini models, timezone,
-          daily rollover schedule, and notifications.
+        <p className="mt-1 text-sm text-[var(--mf-text-secondary)]">
+          Manage your profile, integrations, appearance, notifications, and privacy controls.
         </p>
       </div>
 
-      {/* Wispr Flow MCP Connection Card */}
-      <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-2xs">
-        <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-          <div>
-            <div className="flex items-center gap-2">
-              <Link2 className="h-5 w-5 text-indigo-600" />
-              <h2 className="text-base font-semibold text-slate-900">
-                Wispr Flow Remote MCP Integration
-              </h2>
-              <span
-                className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
-                  wisprStatus?.connected
-                    ? "bg-emerald-100 text-emerald-800"
-                    : "bg-slate-100 text-slate-600"
-                }`}
-              >
-                {wisprStatus?.connected ? "Connected" : "Not Connected"}
-              </span>
-            </div>
-            <p className="mt-1 text-xs text-slate-500">
-              Official read-only MCP endpoint:{" "}
-              <code className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] text-slate-700">
-                {wisprStatus?.endpoint ?? "https://api.wisprflow.ai/connect/mcp"}
-              </code>
-            </p>
-            <p className="mt-1 flex items-center gap-1 text-xs text-emerald-700">
-              <ShieldCheck className="h-3.5 w-3.5" />
-              Browser-based OAuth 2.1 + PKCE discovered directly from Wispr Flow. No API keys or manual client credentials required. Strictly read-only.
-            </p>
-            {wisprStatus?.connected && wisprStatus.availableTools.length > 0 && (
-              <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-600">
-                <span className="font-medium text-slate-500">Read-only MCP tools:</span>
-                {wisprStatus.availableTools.map((tool) => (
-                  <span
-                    key={tool}
-                    className="rounded-md border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[10px] text-slate-700"
-                  >
-                    {tool}
-                  </span>
-                ))}
-              </div>
-            )}
-            {(wisprError || wisprStatus?.lastError) && (
-              <div className="mt-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
-                {wisprError || wisprStatus?.lastError}
-              </div>
-            )}
-            {wisprTestSummary && (
-              <div className="mt-2 flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800">
-                <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-                {wisprTestSummary}
-              </div>
-            )}
-          </div>
+      {/* SECTION 1: APPEARANCE */}
+      <section className="mf-card p-6">
+        <div className="flex items-center gap-2">
+          <Palette className="h-4 w-4 text-[var(--mf-accent-text)]" />
+          <h2 className="text-base font-semibold text-[var(--mf-text)]">
+            Appearance
+          </h2>
+        </div>
+        <p className="mt-1 text-xs text-[var(--mf-text-muted)]">
+          Customize MeetFlow&apos;s interface theme and accent color.
+        </p>
 
-          <div className="flex flex-wrap items-center gap-2">
-            {wisprStatus?.connected ? (
-              <>
-                <button
-                  type="button"
-                  onClick={handleRunSync}
-                  disabled={syncing}
-                  className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-60"
-                >
-                  {syncing ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <RefreshCw className="h-3.5 w-3.5" />
-                  )}
-                  Sync Meetings
-                </button>
-                <button
-                  type="button"
-                  onClick={handleTestWispr}
-                  disabled={testingWispr}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
-                >
-                  {testingWispr ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <Play className="h-3.5 w-3.5 text-emerald-600" />
-                  )}
-                  Test Connection
-                </button>
-                <button
-                  type="button"
-                  onClick={handleDisconnectWispr}
-                  disabled={disconnectingWispr}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-100"
-                >
-                  <Unlink className="h-3.5 w-3.5" />
-                  Disconnect
-                </button>
-              </>
-            ) : (
+        <div className="mt-5 grid grid-cols-1 gap-5 md:grid-cols-2">
+          <div>
+            <span className="block text-xs font-medium text-[var(--mf-text-secondary)]">
+              Color Mode
+            </span>
+            <div className="mt-2 inline-flex rounded-xl border border-[var(--mf-border)] bg-[var(--mf-bg-subtle)] p-1">
               <button
                 type="button"
-                onClick={handleConnectWispr}
-                disabled={connectingWispr}
-                className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white shadow-sm hover:bg-indigo-700 disabled:opacity-60"
+                onClick={() => void handleThemeChange("dark")}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium transition ${
+                  (form.theme ?? "dark") === "dark"
+                    ? "bg-[var(--mf-accent-soft)] text-[var(--mf-accent-text)]"
+                    : "text-[var(--mf-text-secondary)] hover:text-[var(--mf-text)]"
+                }`}
               >
-                {connectingWispr ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <ExternalLink className="h-3.5 w-3.5" />
-                )}
-                Connect Wispr Flow
+                <Moon className="h-3.5 w-3.5" /> Dark
               </button>
-            )}
+              <button
+                type="button"
+                onClick={() => void handleThemeChange("light")}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium transition ${
+                  form.theme === "light"
+                    ? "bg-[var(--mf-accent-soft)] text-[var(--mf-accent-text)]"
+                    : "text-[var(--mf-text-secondary)] hover:text-[var(--mf-text)]"
+                }`}
+              >
+                <Sun className="h-3.5 w-3.5" /> Light
+              </button>
+            </div>
+          </div>
+
+          <div>
+            <span className="block text-xs font-medium text-[var(--mf-text-secondary)]">
+              Accent Color
+            </span>
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              {ACCENT_OPTIONS.map((opt) => {
+                const selected = (form.accentColor ?? "violet") === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => void handleAccentChange(opt.id)}
+                    className={`inline-flex items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-medium transition ${
+                      selected
+                        ? "border-[var(--mf-accent-border)] bg-[var(--mf-accent-soft)] text-[var(--mf-text)]"
+                        : "border-[var(--mf-border)] bg-[var(--mf-bg-subtle)] text-[var(--mf-text-secondary)] hover:border-[var(--mf-border-strong)]"
+                    }`}
+                  >
+                    <span
+                      className="h-3 w-3 rounded-full"
+                      style={{ backgroundColor: opt.swatch }}
+                    />
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* SECTION 2: INTEGRATIONS */}
+      <section className="mf-card p-6 space-y-5">
+        <div className="flex items-center gap-2">
+          <Link2 className="h-4 w-4 text-[var(--mf-accent-text)]" />
+          <h2 className="text-base font-semibold text-[var(--mf-text)]">
+            Integrations
+          </h2>
+        </div>
+
+        {/* Status Grid: Gemini & Supabase (never expose secrets) */}
+        <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2">
+          <div className="rounded-xl border border-[var(--mf-border)] bg-[var(--mf-bg-subtle)] p-4">
+            <div className="flex items-center justify-between">
+              <span className="inline-flex items-center gap-2 text-xs font-semibold text-[var(--mf-text)]">
+                <Cpu className="h-4 w-4 text-[var(--mf-accent-text)]" />
+                Gemini AI Engine
+              </span>
+              <span
+                className={`rounded-full px-2.5 py-0.5 text-[10px] font-semibold ${
+                  systemStatus.hasGeminiApiKey && !systemStatus.mockModeEnabled
+                    ? "bg-emerald-500/15 text-emerald-300"
+                    : "bg-amber-500/15 text-amber-300"
+                }`}
+              >
+                {systemStatus.hasGeminiApiKey && !systemStatus.mockModeEnabled
+                  ? "Configured"
+                  : "Mock / Unconfigured"}
+              </span>
+            </div>
+            <p className="mt-2 text-xs text-[var(--mf-text-muted)]">
+              Model:{" "}
+              <code className="font-mono text-[var(--mf-text-secondary)]">
+                {systemStatus.configuredModel}
+              </code>
+              {systemStatus.fallbackModel
+                ? ` · Fallback: ${systemStatus.fallbackModel}`
+                : ""}
+            </p>
+          </div>
+
+          <div className="rounded-xl border border-[var(--mf-border)] bg-[var(--mf-bg-subtle)] p-4">
+            <div className="flex items-center justify-between">
+              <span className="inline-flex items-center gap-2 text-xs font-semibold text-[var(--mf-text)]">
+                <Database className="h-4 w-4 text-sky-400" />
+                Database Storage
+              </span>
+              <span
+                className={`rounded-full px-2.5 py-0.5 text-[10px] font-semibold ${
+                  systemStatus.storageBackend === "supabase"
+                    ? "bg-emerald-500/15 text-emerald-300"
+                    : "bg-sky-500/15 text-sky-300"
+                }`}
+              >
+                {systemStatus.storageBackend === "supabase"
+                  ? "Supabase Connected"
+                  : "Local JSON Store"}
+              </span>
+            </div>
+            <p className="mt-2 text-xs text-[var(--mf-text-muted)]">
+              Credentials stay strictly server-side and are never sent to the browser.
+            </p>
           </div>
         </div>
 
-        {/* Sync History Table */}
-        {syncHistory.length > 0 && (
-          <div className="mt-5 border-t border-slate-100 pt-4">
-            <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-              Recent Synchronization Runs
-            </h3>
-            <div className="mt-2 overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead>
-                  <tr className="border-b border-slate-100 text-[11px] text-slate-400">
-                    <th className="py-1.5 pr-3">Time</th>
-                    <th className="py-1.5 pr-3">Provider</th>
-                    <th className="py-1.5 pr-3">Status</th>
-                    <th className="py-1.5 pr-3">Processed</th>
-                    <th className="py-1.5 pr-3">Pending</th>
-                    <th className="py-1.5 pr-3">Skipped</th>
-                    <th className="py-1.5">Tasks / Commitments</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {syncHistory.slice(0, 5).map((run) => (
-                    <tr key={run.id} className="text-slate-700">
-                      <td className="py-2 pr-3 font-mono text-[11px]">
-                        {run.completedAt.replace("T", " ").slice(0, 16)}
-                      </td>
-                      <td className="py-2 pr-3">{run.provider}</td>
-                      <td className="py-2 pr-3">
-                        <span
-                          className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                            run.status === "success"
-                              ? "bg-emerald-100 text-emerald-700"
-                              : run.status === "partial"
-                                ? "bg-amber-100 text-amber-800"
-                                : "bg-rose-100 text-rose-700"
-                          }`}
-                        >
-                          {run.status}
-                        </span>
-                      </td>
-                      <td className="py-2 pr-3">{run.meetingsProcessed}</td>
-                      <td className="py-2 pr-3">{run.meetingsPendingTranscript}</td>
-                      <td className="py-2 pr-3">{run.meetingsSkippedDuplicate}</td>
-                      <td className="py-2">
-                        {run.tasksCreated} / {run.commitmentsCreated}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+        {/* Wispr Flow Remote MCP Card */}
+        <div className="rounded-2xl border border-[var(--mf-border)] bg-[var(--mf-bg-subtle)] p-5">
+          <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-sm font-semibold text-[var(--mf-text)]">
+                  Wispr Flow Remote MCP
+                </h3>
+                <span
+                  className={`rounded-full px-2.5 py-0.5 text-[10px] font-semibold ${
+                    wisprStatus?.connected
+                      ? "bg-emerald-500/15 text-emerald-300"
+                      : "bg-zinc-500/15 text-zinc-400"
+                  }`}
+                >
+                  {wisprStatus?.connected ? "Connected" : "Not Connected"}
+                </span>
+              </div>
+              <p className="mt-1.5 text-xs text-[var(--mf-text-muted)]">
+                OAuth 2.1 + PKCE (S256) · Dynamic Client Registration · Public client · Scopes:{" "}
+                <code className="font-mono text-[var(--mf-text-secondary)]">
+                  openid offline_access
+                </code>
+              </p>
+              <p className="mt-1 flex items-center gap-1.5 text-xs text-emerald-400">
+                <ShieldCheck className="h-3.5 w-3.5" />
+                Tokens are stored server-side only and never exposed to frontend code.
+              </p>
+              {wisprStatus?.connected && wisprStatus.lastSyncAt && (
+                <p className="mt-1.5 text-[11px] text-[var(--mf-text-muted)]">
+                  Last sync: {new Date(wisprStatus.lastSyncAt).toLocaleString()}
+                </p>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {!wisprStatus?.connected ? (
+                <button
+                  type="button"
+                  onClick={handleConnectWispr}
+                  disabled={connectingWispr}
+                  className="mf-btn-primary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold disabled:opacity-50"
+                >
+                  {connectingWispr ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <ExternalLink className="h-3.5 w-3.5" />
+                  )}
+                  Connect Wispr Flow
+                </button>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleRunSync}
+                    disabled={syncing}
+                    className="mf-btn-primary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold disabled:opacity-50"
+                  >
+                    {syncing ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Play className="h-3.5 w-3.5" />
+                    )}
+                    Sync Now
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleTestWispr}
+                    disabled={testingWispr}
+                    className="mf-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium"
+                  >
+                    {testingWispr ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <RefreshCw className="h-3.5 w-3.5" />
+                    )}
+                    Verify
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleConnectWispr}
+                    disabled={connectingWispr}
+                    className="mf-btn-secondary px-3 py-2 text-xs font-medium"
+                  >
+                    Reconnect
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDisconnectOpen(true)}
+                    disabled={disconnectingWispr}
+                    className="inline-flex items-center gap-1.5 rounded-[10px] border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs font-medium text-rose-300 hover:bg-rose-500/20"
+                  >
+                    <Unlink className="h-3.5 w-3.5" />
+                    Disconnect
+                  </button>
+                </>
+              )}
             </div>
           </div>
-        )}
-      </div>
 
-      {/* Main Settings Form */}
-      <form
-        onSubmit={handleSubmit}
-        className="space-y-6 rounded-2xl border border-slate-200 bg-white p-6 shadow-2xs"
-      >
-        <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
-          {/* Identity & Timezone */}
+          {wisprTestSummary && (
+            <div className="mt-3 flex items-center gap-2 rounded-xl border border-emerald-500/25 bg-emerald-500/10 px-3.5 py-2 text-xs text-emerald-300">
+              <CheckCircle2 className="h-4 w-4 shrink-0" />
+              {wisprTestSummary}
+            </div>
+          )}
+          {wisprError && (
+            <div className="mt-3 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2 text-xs text-rose-300">
+              {wisprError}
+            </div>
+          )}
+
+          {syncHistory.length > 0 && (
+            <div className="mt-4 border-t border-[var(--mf-border)] pt-3.5">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--mf-text-muted)]">
+                Recent Sync History
+              </div>
+              <div className="mt-2 space-y-1.5">
+                {syncHistory.slice(0, 4).map((h) => (
+                  <div
+                    key={h.id}
+                    className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--mf-text-secondary)]"
+                  >
+                    <span>
+                      {new Date(h.startedAt).toLocaleString()} ·{" "}
+                      {h.meetingsProcessed} processed, {h.tasksCreated} tasks
+                    </span>
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase ${
+                        h.status === "success"
+                          ? "bg-emerald-500/15 text-emerald-300"
+                          : h.status === "partial"
+                            ? "bg-amber-500/15 text-amber-300"
+                            : "bg-rose-500/15 text-rose-300"
+                      }`}
+                    >
+                      {h.status}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* SECTION 3: ACCOUNT, ROLLOVER, AI MODELS & OPTIONAL GAMIFICATION */}
+      <form onSubmit={handleSubmit} className="mf-card p-6 space-y-5">
+        <div className="flex items-center gap-2">
+          <User className="h-4 w-4 text-[var(--mf-accent-text)]" />
+          <h2 className="text-base font-semibold text-[var(--mf-text)]">
+            Account &amp; Workspace Preferences
+          </h2>
+        </div>
+
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
           <div>
-            <label className="mb-1.5 block text-xs font-semibold text-slate-700">
-              Your Name (&ldquo;Me&rdquo; for Action Items &amp; Commitments)
+            <label className="block text-xs font-medium text-[var(--mf-text-secondary)]">
+              Display Name (&ldquo;Me&rdquo; identity for task assignment)
             </label>
             <input
               type="text"
               value={form.userIdentity}
               onChange={(e) =>
-                setForm({ ...form, userIdentity: e.target.value })
+                setForm((p) => ({ ...p, userIdentity: e.target.value }))
               }
-              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none"
+              className="mf-input mt-1.5 w-full px-3 py-2 text-sm"
             />
           </div>
 
           <div>
-            <label className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-slate-700">
-              <Clock className="h-3.5 w-3.5 text-slate-400" />
-              Timezone (Default: Asia/Kolkata)
+            <label className="block text-xs font-medium text-[var(--mf-text-secondary)]">
+              Timezone
             </label>
             <select
               value={form.timezone}
-              onChange={(e) => setForm({ ...form, timezone: e.target.value })}
-              className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none"
+              onChange={(e) =>
+                setForm((p) => ({ ...p, timezone: e.target.value }))
+              }
+              className="mf-input mt-1.5 w-full px-3 py-2 text-sm"
             >
               {COMMON_TIMEZONES.map((tz) => (
                 <option key={tz} value={tz}>
@@ -414,67 +571,23 @@ export function SettingsView({
             </select>
           </div>
 
-          {/* Gemini Models */}
           <div>
-            <label className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-slate-700">
-              <Cpu className="h-3.5 w-3.5 text-indigo-500" />
-              Primary Gemini Model
-            </label>
-            <input
-              type="text"
-              value={form.primaryModel}
-              onChange={(e) =>
-                setForm({ ...form, primaryModel: e.target.value })
-              }
-              placeholder="gemini-3.8-flash"
-              className="w-full rounded-xl border border-slate-200 px-3 py-2 font-mono text-sm text-slate-900 focus:border-indigo-500 focus:outline-none"
-            />
-          </div>
-
-          <div>
-            <label className="mb-1.5 block text-xs font-semibold text-slate-700">
-              Fallback Gemini Model
-            </label>
-            <input
-              type="text"
-              value={form.fallbackModel}
-              onChange={(e) =>
-                setForm({ ...form, fallbackModel: e.target.value })
-              }
-              placeholder="gemini-3.7-flash"
-              className="w-full rounded-xl border border-slate-200 px-3 py-2 font-mono text-sm text-slate-900 focus:border-indigo-500 focus:outline-none"
-            />
-          </div>
-
-          {/* Rollover & Sync Schedule */}
-          <div>
-            <label className="mb-1.5 block text-xs font-semibold text-slate-700">
-              Daily Rollover Time (24h, in configured timezone)
+            <label className="block text-xs font-medium text-[var(--mf-text-secondary)]">
+              Daily Rollover Time (24h)
             </label>
             <input
               type="time"
               value={form.dailyRolloverTime}
               onChange={(e) =>
-                setForm({ ...form, dailyRolloverTime: e.target.value })
+                setForm((p) => ({ ...p, dailyRolloverTime: e.target.value }))
               }
-              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none"
+              className="mf-input mt-1.5 w-full px-3 py-2 text-sm"
             />
-            <label className="mt-2 inline-flex items-center gap-2 text-xs text-slate-600">
-              <input
-                type="checkbox"
-                checked={form.autoRolloverEnabled}
-                onChange={(e) =>
-                  setForm({ ...form, autoRolloverEnabled: e.target.checked })
-                }
-                className="rounded border-slate-300 text-indigo-600"
-              />
-              Automatically roll over unfinished personal tasks after rollover time
-            </label>
           </div>
 
           <div>
-            <label className="mb-1.5 block text-xs font-semibold text-slate-700">
-              Meeting Sync Polling Interval (minutes)
+            <label className="block text-xs font-medium text-[var(--mf-text-secondary)]">
+              Auto-Sync Interval (minutes)
             </label>
             <input
               type="number"
@@ -482,84 +595,162 @@ export function SettingsView({
               max={1440}
               value={form.syncIntervalMinutes}
               onChange={(e) =>
-                setForm({
-                  ...form,
-                  syncIntervalMinutes: Math.max(
-                    5,
-                    Number(e.target.value) || 15
-                  ),
-                })
+                setForm((p) => ({
+                  ...p,
+                  syncIntervalMinutes: Math.max(5, Number(e.target.value) || 15),
+                }))
               }
-              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none"
+              className="mf-input mt-1.5 w-full px-3 py-2 text-sm"
             />
-            <label className="mt-2 inline-flex items-center gap-2 text-xs text-slate-600">
-              <input
-                type="checkbox"
-                checked={form.syncEnabled}
-                onChange={(e) =>
-                  setForm({ ...form, syncEnabled: e.target.checked })
-                }
-                className="rounded border-slate-300 text-indigo-600"
-              />
-              Enable automatic background meeting & transcript sync when Wispr Flow is connected
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-[var(--mf-text-secondary)]">
+              Primary Gemini Model
             </label>
+            <input
+              type="text"
+              value={form.primaryModel}
+              onChange={(e) =>
+                setForm((p) => ({ ...p, primaryModel: e.target.value }))
+              }
+              className="mf-input mt-1.5 w-full px-3 py-2 font-mono text-xs"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-[var(--mf-text-secondary)]">
+              Fallback Gemini Model
+            </label>
+            <input
+              type="text"
+              value={form.fallbackModel}
+              onChange={(e) =>
+                setForm((p) => ({ ...p, fallbackModel: e.target.value }))
+              }
+              className="mf-input mt-1.5 w-full px-3 py-2 font-mono text-xs"
+            />
           </div>
         </div>
 
-        {/* Notification Preferences */}
-        <div className="border-t border-slate-100 pt-5">
-          <div className="mb-3 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-slate-500">
-            <Bell className="h-3.5 w-3.5" />
-            Notification Preferences
-          </div>
-          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-            {(
-              [
-                ["overdueAlerts", "Overdue task deadline alerts"],
-                ["commitmentReminders", "Approaching commitment deadline reminders"],
-                ["syncNotifications", "Wispr Flow meeting sync notifications"],
-                ["rolloverSummary", "Daily rollover summary toasts"],
-              ] as const
-            ).map(([key, label]) => (
-              <label
-                key={key}
-                className="flex items-center gap-2.5 rounded-xl border border-slate-200 px-3.5 py-2.5 text-xs font-medium text-slate-700"
-              >
-                <input
-                  type="checkbox"
-                  checked={form.notifications[key]}
-                  onChange={(e) =>
-                    setForm({
-                      ...form,
-                      notifications: {
-                        ...form.notifications,
-                        [key]: e.target.checked,
-                      },
-                    })
-                  }
-                  className="rounded border-slate-300 text-indigo-600"
-                />
-                {label}
-              </label>
-            ))}
-          </div>
+        {/* Toggles */}
+        <div className="grid grid-cols-1 gap-3 border-t border-[var(--mf-border)] pt-4 sm:grid-cols-2">
+          <label className="flex cursor-pointer items-center justify-between rounded-xl border border-[var(--mf-border)] bg-[var(--mf-bg-subtle)] px-4 py-3 text-xs">
+            <span className="font-medium text-[var(--mf-text)]">
+              Automatic Daily Task Rollover
+            </span>
+            <input
+              type="checkbox"
+              checked={form.autoRolloverEnabled}
+              onChange={(e) =>
+                setForm((p) => ({ ...p, autoRolloverEnabled: e.target.checked }))
+              }
+              className="h-4 w-4 accent-violet-500"
+            />
+          </label>
+
+          <label className="flex cursor-pointer items-center justify-between rounded-xl border border-[var(--mf-border)] bg-[var(--mf-bg-subtle)] px-4 py-3 text-xs">
+            <span className="font-medium text-[var(--mf-text)]">
+              Automatic Wispr Flow Sync
+            </span>
+            <input
+              type="checkbox"
+              checked={form.syncEnabled}
+              onChange={(e) =>
+                setForm((p) => ({ ...p, syncEnabled: e.target.checked }))
+              }
+              className="h-4 w-4 accent-violet-500"
+            />
+          </label>
+
+          <label className="flex cursor-pointer items-center justify-between rounded-xl border border-[var(--mf-border)] bg-[var(--mf-bg-subtle)] px-4 py-3 text-xs">
+            <span className="inline-flex items-center gap-2 font-medium text-[var(--mf-text)]">
+              <Trophy className="h-3.5 w-3.5 text-amber-400" />
+              MeetFlow XP &amp; Achievements (Optional)
+            </span>
+            <input
+              type="checkbox"
+              checked={form.gamificationEnabled ?? true}
+              onChange={(e) =>
+                setForm((p) => ({
+                  ...p,
+                  gamificationEnabled: e.target.checked,
+                }))
+              }
+              className="h-4 w-4 accent-violet-500"
+            />
+          </label>
+
+          <label className="flex cursor-pointer items-center justify-between rounded-xl border border-[var(--mf-border)] bg-[var(--mf-bg-subtle)] px-4 py-3 text-xs">
+            <span className="inline-flex items-center gap-2 font-medium text-[var(--mf-text)]">
+              <Bell className="h-3.5 w-3.5 text-[var(--mf-accent-text)]" />
+              Sync &amp; Rollover Notifications
+            </span>
+            <input
+              type="checkbox"
+              checked={form.notifications.syncNotifications}
+              onChange={(e) =>
+                setForm((p) => ({
+                  ...p,
+                  notifications: {
+                    ...p.notifications,
+                    syncNotifications: e.target.checked,
+                    rolloverSummary: e.target.checked,
+                  },
+                }))
+              }
+              className="h-4 w-4 accent-violet-500"
+            />
+          </label>
         </div>
 
-        <div className="flex justify-end border-t border-slate-100 pt-4">
+        <div className="flex justify-end">
           <button
             type="submit"
             disabled={saving}
-            className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-indigo-700 disabled:opacity-60"
+            className="mf-btn-primary inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold sm:text-sm disabled:opacity-50"
           >
             {saving ? (
               <Loader2 className="h-4 w-4 animate-spin" />
             ) : (
               <Save className="h-4 w-4" />
             )}
-            Save Settings
+            Save Preferences
           </button>
         </div>
       </form>
+
+      {/* SECTION 4: PRIVACY & DATA */}
+      <section className="mf-card p-6">
+        <div className="flex items-center gap-2">
+          <Shield className="h-4 w-4 text-emerald-400" />
+          <h2 className="text-base font-semibold text-[var(--mf-text)]">
+            Privacy &amp; Data
+          </h2>
+        </div>
+        <div className="mt-3 space-y-2 text-xs leading-relaxed text-[var(--mf-text-secondary)]">
+          <p>
+            • All API keys (Gemini, Supabase service credentials) and Wispr Flow OAuth tokens remain strictly on the server and are never exposed to client code.
+          </p>
+          <p>
+            • Wispr Flow MCP access is strictly read-only and uses OAuth 2.1 with PKCE (S256). You can revoke and disconnect your session at any time above.
+          </p>
+          <p>
+            • Arcade fair-play sessions store only game IDs and server timestamps to enforce the rolling 2-hour break limit.
+          </p>
+        </div>
+      </section>
+
+      <ConfirmDialog
+        open={confirmDisconnectOpen}
+        title="Disconnect Wispr Flow?"
+        description="This revokes your stored Wispr Flow OAuth session and stops automatic meeting syncing until you reconnect. Previously synced meetings and tasks remain safe."
+        confirmLabel="Disconnect"
+        danger
+        loading={disconnectingWispr}
+        onConfirm={handleDisconnectWispr}
+        onCancel={() => setConfirmDisconnectOpen(false)}
+      />
     </div>
   );
 }

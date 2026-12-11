@@ -227,6 +227,9 @@ export const UpdateSettingsSchema = z.object({
   syncIntervalMinutes: z.number().int().min(5).max(1440).optional(),
   primaryModel: z.string().trim().min(1).max(100).optional(),
   fallbackModel: z.string().trim().max(100).optional(),
+  theme: z.enum(["dark", "light"]).optional(),
+  accentColor: z.enum(["violet", "indigo", "cyan", "emerald"]).optional(),
+  gamificationEnabled: z.boolean().optional(),
   notifications: z
     .object({
       overdueAlerts: z.boolean().optional(),

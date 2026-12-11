@@ -4,6 +4,11 @@ import path from "path";
 import crypto from "crypto";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import type {
+  ArcadeAllowanceStatus,
+  ArcadeGameId,
+  ArcadeScoreRecord,
+  ArcadeSessionEndReason,
+  ArcadeSessionRecord,
   CommitmentRecord,
   MeetingRecord,
   RolloverEvent,
@@ -12,6 +17,11 @@ import type {
   TaskRecord,
   UserSettings,
 } from "@/types/meetflow";
+import {
+  ARCADE_WINDOW_MS,
+  computeArcadeAllowance,
+  resolveStaleSessions,
+} from "@/lib/arcade-time";
 import { computeTaskFingerprint, findDuplicateTask } from "@/lib/dedup";
 import {
   applyDailyRollover,
@@ -37,6 +47,8 @@ interface LocalDatabase {
   userSettings: UserSettings;
   wisprTokens: WisprStoredTokens | null;
   wisprPendingStates: WisprOAuthPendingState[];
+  arcadeSessions: ArcadeSessionRecord[];
+  arcadeScores: ArcadeScoreRecord[];
 }
 
 const IS_SERVERLESS = Boolean(
@@ -59,6 +71,9 @@ export function createDefaultSettings(): UserSettings {
     syncIntervalMinutes: 15,
     primaryModel: getConfiguredGeminiModel(),
     fallbackModel: getConfiguredFallbackModel() ?? "",
+    theme: "dark",
+    accentColor: "violet",
+    gamificationEnabled: true,
     notifications: {
       overdueAlerts: true,
       commitmentReminders: true,
@@ -138,6 +153,12 @@ async function readLocalDb(): Promise<LocalDatabase> {
       wisprPendingStates: Array.isArray(parsed.wisprPendingStates)
         ? parsed.wisprPendingStates
         : [],
+      arcadeSessions: Array.isArray(parsed.arcadeSessions)
+        ? parsed.arcadeSessions
+        : [],
+      arcadeScores: Array.isArray(parsed.arcadeScores)
+        ? parsed.arcadeScores
+        : [],
     };
   } catch (err: unknown) {
     const code = (err as NodeJS.ErrnoException)?.code;
@@ -152,6 +173,8 @@ async function readLocalDb(): Promise<LocalDatabase> {
         userSettings: createDefaultSettings(),
         wisprTokens: null,
         wisprPendingStates: [],
+        arcadeSessions: [],
+        arcadeScores: [],
       };
       await writeLocalDb(initial);
       return initial;
@@ -1252,6 +1275,21 @@ export async function getUserSettings(): Promise<UserSettings> {
       ),
       primaryModel: String(data.primary_model ?? defaults.primaryModel),
       fallbackModel: String(data.fallback_model ?? defaults.fallbackModel),
+      theme:
+        data.theme === "light" || data.theme === "dark"
+          ? data.theme
+          : defaults.theme,
+      accentColor:
+        data.accent_color === "violet" ||
+        data.accent_color === "indigo" ||
+        data.accent_color === "cyan" ||
+        data.accent_color === "emerald"
+          ? data.accent_color
+          : defaults.accentColor,
+      gamificationEnabled:
+        typeof data.gamification_enabled === "boolean"
+          ? data.gamification_enabled
+          : defaults.gamificationEnabled,
       notifications: {
         ...defaults.notifications,
         ...((data.notifications as Partial<UserSettings["notifications"]>) ?? {}),
@@ -1282,7 +1320,7 @@ export async function updateUserSettings(
 
   const supabase = getSupabaseClient();
   if (supabase) {
-    const { error } = await supabase.from("user_settings").upsert({
+    const basePayload = {
       id: "default",
       user_identity: updated.userIdentity,
       timezone: updated.timezone,
@@ -1294,9 +1332,26 @@ export async function updateUserSettings(
       fallback_model: updated.fallbackModel,
       notifications: updated.notifications,
       updated_at: updated.updatedAt,
-    });
+    };
+    const extendedPayload = {
+      ...basePayload,
+      theme: updated.theme ?? "dark",
+      accent_color: updated.accentColor ?? "violet",
+      gamification_enabled: updated.gamificationEnabled ?? true,
+    };
+    const { error } = await supabase
+      .from("user_settings")
+      .upsert(extendedPayload);
     if (error) {
-      throw new Error(`Supabase updateUserSettings failed: ${error.message}`);
+      // Fallback if migration 002 has not been applied yet
+      const { error: fallbackErr } = await supabase
+        .from("user_settings")
+        .upsert(basePayload);
+      if (fallbackErr) {
+        throw new Error(
+          `Supabase updateUserSettings failed: ${fallbackErr.message}`
+        );
+      }
     }
     return updated;
   }
@@ -1376,4 +1431,394 @@ export async function consumeWisprPendingState(
   db.wisprPendingStates = db.wisprPendingStates.filter((s) => s.state !== state);
   await writeLocalDb(db);
   return found;
+}
+
+
+// ---------------------------------------------------------------------------
+// MeetFlow Arcade — Server-Authoritative Rolling-Window Sessions & High Scores
+// ---------------------------------------------------------------------------
+
+let arcadeMutationQueue: Promise<unknown> = Promise.resolve();
+
+function withArcadeLock<T>(fn: () => Promise<T>): Promise<T> {
+  const next = arcadeMutationQueue.then(fn, fn);
+  arcadeMutationQueue = next.then(
+    () => undefined,
+    () => undefined
+  );
+  return next;
+}
+
+function mapSupabaseArcadeSessionRow(
+  row: Record<string, unknown>
+): ArcadeSessionRecord {
+  return {
+    id: String(row.id),
+    gameId: row.game_id as ArcadeGameId,
+    tabId: String(row.tab_id),
+    startedAt: String(row.started_at),
+    lastHeartbeatAt: String(row.last_heartbeat_at),
+    endedAt: row.ended_at ? String(row.ended_at) : null,
+    endReason: (row.end_reason as ArcadeSessionEndReason | null) ?? null,
+  };
+}
+
+async function fetchRecentArcadeSessions(
+  nowMs: number
+): Promise<{ sessions: ArcadeSessionRecord[]; usingSupabase: boolean }> {
+  const cutoffIso = new Date(nowMs - ARCADE_WINDOW_MS - 60_000).toISOString();
+  const supabase = getSupabaseClient();
+  if (supabase) {
+    const { data, error } = await supabase
+      .from("arcade_sessions")
+      .select("*")
+      .or(`ended_at.is.null,ended_at.gte.${cutoffIso}`)
+      .order("started_at", { ascending: true });
+    if (!error && data) {
+      return {
+        sessions: data.map((r) =>
+          mapSupabaseArcadeSessionRow(r as Record<string, unknown>)
+        ),
+        usingSupabase: true,
+      };
+    }
+  }
+
+  const db = await readLocalDb();
+  const relevant = db.arcadeSessions.filter(
+    (s) => s.endedAt === null || s.endedAt >= cutoffIso
+  );
+  return { sessions: relevant, usingSupabase: false };
+}
+
+async function persistArcadeSessions(
+  sessions: ArcadeSessionRecord[],
+  usingSupabase: boolean,
+  changedIds: Set<string>,
+  nowMs: number
+): Promise<void> {
+  const supabase = getSupabaseClient();
+  if (usingSupabase && supabase) {
+    for (const s of sessions) {
+      if (!changedIds.has(s.id)) continue;
+      await supabase.from("arcade_sessions").upsert({
+        id: s.id,
+        game_id: s.gameId,
+        tab_id: s.tabId,
+        started_at: s.startedAt,
+        last_heartbeat_at: s.lastHeartbeatAt,
+        ended_at: s.endedAt,
+        end_reason: s.endReason,
+      });
+    }
+    return;
+  }
+
+  const cutoffIso = new Date(nowMs - ARCADE_WINDOW_MS * 2).toISOString();
+  const db = await readLocalDb();
+  const byId = new Map(db.arcadeSessions.map((s) => [s.id, s]));
+  for (const s of sessions) {
+    byId.set(s.id, s);
+  }
+  db.arcadeSessions = Array.from(byId.values()).filter(
+    (s) => s.endedAt === null || s.endedAt >= cutoffIso
+  );
+  await writeLocalDb(db);
+}
+
+export async function listArcadeScores(): Promise<ArcadeScoreRecord[]> {
+  const supabase = getSupabaseClient();
+  if (supabase) {
+    const { data, error } = await supabase.from("arcade_scores").select("*");
+    if (!error && data) {
+      return data.map((row) => ({
+        gameId: row.game_id as ArcadeGameId,
+        bestScore: Number(row.best_score ?? 0),
+        stats: (row.stats as Record<string, number>) ?? {},
+        updatedAt: String(row.updated_at),
+      }));
+    }
+  }
+
+  const db = await readLocalDb();
+  return db.arcadeScores;
+}
+
+export async function saveArcadeScore(params: {
+  gameId: ArcadeGameId;
+  score?: number;
+  lowerIsBetter?: boolean;
+  statsDelta?: Record<string, number>;
+}): Promise<ArcadeScoreRecord[]> {
+  return withArcadeLock(async () => {
+    const nowIso = new Date().toISOString();
+    const existing = await listArcadeScores();
+    const current = existing.find((s) => s.gameId === params.gameId);
+
+    let bestScore = current?.bestScore ?? 0;
+    if (typeof params.score === "number" && params.score > 0) {
+      if (params.lowerIsBetter) {
+        bestScore =
+          bestScore === 0 ? params.score : Math.min(bestScore, params.score);
+      } else {
+        bestScore = Math.max(bestScore, params.score);
+      }
+    }
+
+    const nextStats: Record<string, number> = { ...(current?.stats ?? {}) };
+    if (params.statsDelta) {
+      for (const [k, delta] of Object.entries(params.statsDelta)) {
+        nextStats[k] = (nextStats[k] ?? 0) + delta;
+      }
+    }
+
+    const updatedRecord: ArcadeScoreRecord = {
+      gameId: params.gameId,
+      bestScore,
+      stats: nextStats,
+      updatedAt: nowIso,
+    };
+
+    const supabase = getSupabaseClient();
+    if (supabase) {
+      const { error } = await supabase.from("arcade_scores").upsert({
+        game_id: updatedRecord.gameId,
+        best_score: updatedRecord.bestScore,
+        stats: updatedRecord.stats,
+        updated_at: updatedRecord.updatedAt,
+      });
+      if (!error) {
+        return listArcadeScores();
+      }
+    }
+
+    const db = await readLocalDb();
+    const idx = db.arcadeScores.findIndex((s) => s.gameId === params.gameId);
+    if (idx === -1) {
+      db.arcadeScores.push(updatedRecord);
+    } else {
+      db.arcadeScores[idx] = updatedRecord;
+    }
+    await writeLocalDb(db);
+    return db.arcadeScores;
+  });
+}
+
+export async function getArcadeStatus(nowMs: number = Date.now()): Promise<{
+  allowance: ArcadeAllowanceStatus;
+  scores: ArcadeScoreRecord[];
+}> {
+  return withArcadeLock(async () => {
+    const { sessions: rawSessions, usingSupabase } =
+      await fetchRecentArcadeSessions(nowMs);
+    const { sessions, closedStaleIds } = resolveStaleSessions(
+      rawSessions,
+      nowMs
+    );
+
+    const changedIds = new Set<string>(closedStaleIds);
+    let allowance = computeArcadeAllowance(sessions, nowMs);
+
+    // If an active session just exhausted the allowance, auto-end it at server time
+    if (allowance.isExhausted && allowance.activeSession) {
+      const activeId = allowance.activeSession.id;
+      const nowIso = new Date(nowMs).toISOString();
+      const updated = sessions.map((s) =>
+        s.id === activeId
+          ? {
+              ...s,
+              lastHeartbeatAt: nowIso,
+              endedAt: nowIso,
+              endReason: "limit_reached" as const,
+            }
+          : s
+      );
+      changedIds.add(activeId);
+      await persistArcadeSessions(updated, usingSupabase, changedIds, nowMs);
+      allowance = computeArcadeAllowance(updated, nowMs);
+    } else if (changedIds.size > 0) {
+      await persistArcadeSessions(sessions, usingSupabase, changedIds, nowMs);
+    }
+
+    const scores = await listArcadeScores();
+    return { allowance, scores };
+  });
+}
+
+export async function mutateArcadeSession(params: {
+  action: "start" | "heartbeat" | "pause" | "end";
+  gameId: ArcadeGameId;
+  tabId: string;
+  sessionId?: string | null;
+  nowMs?: number;
+}): Promise<{
+  allowance: ArcadeAllowanceStatus;
+  session: ArcadeSessionRecord | null;
+  shouldPause: boolean;
+  reason?: string;
+}> {
+  return withArcadeLock(async () => {
+    const nowMs = params.nowMs ?? Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const { sessions: rawSessions, usingSupabase } =
+      await fetchRecentArcadeSessions(nowMs);
+    const { sessions: cleaned, closedStaleIds } = resolveStaleSessions(
+      rawSessions,
+      nowMs
+    );
+    const changedIds = new Set<string>(closedStaleIds);
+    let working = [...cleaned];
+
+    if (params.action === "start") {
+      // Close any other active session (including from another tab) so tabs NEVER double-charge
+      working = working.map((s) => {
+        if (s.endedAt !== null) return s;
+        // Reuse existing active session if same tab & same game
+        if (s.tabId === params.tabId && s.gameId === params.gameId) {
+          return s;
+        }
+        changedIds.add(s.id);
+        return {
+          ...s,
+          lastHeartbeatAt: nowIso,
+          endedAt: nowIso,
+          endReason: "replaced_by_tab" as const,
+        };
+      });
+
+      const currentAllowance = computeArcadeAllowance(working, nowMs);
+      if (currentAllowance.isExhausted) {
+        // Ensure no session remains open
+        working = working.map((s) => {
+          if (s.endedAt !== null) return s;
+          changedIds.add(s.id);
+          return {
+            ...s,
+            lastHeartbeatAt: nowIso,
+            endedAt: nowIso,
+            endReason: "limit_reached" as const,
+          };
+        });
+        if (changedIds.size > 0) {
+          await persistArcadeSessions(working, usingSupabase, changedIds, nowMs);
+        }
+        return {
+          allowance: computeArcadeAllowance(working, nowMs),
+          session: null,
+          shouldPause: true,
+          reason: "limit_reached",
+        };
+      }
+
+      // Check if same tab/game already has an active session
+      const existingSame = working.find(
+        (s) =>
+          s.endedAt === null &&
+          s.tabId === params.tabId &&
+          s.gameId === params.gameId
+      );
+      if (existingSame) {
+        existingSame.lastHeartbeatAt = nowIso;
+        changedIds.add(existingSame.id);
+        await persistArcadeSessions(working, usingSupabase, changedIds, nowMs);
+        return {
+          allowance: computeArcadeAllowance(working, nowMs),
+          session: existingSame,
+          shouldPause: false,
+        };
+      }
+
+      const created: ArcadeSessionRecord = {
+        id: crypto.randomUUID(),
+        gameId: params.gameId,
+        tabId: params.tabId,
+        startedAt: nowIso,
+        lastHeartbeatAt: nowIso,
+        endedAt: null,
+        endReason: null,
+      };
+      working.push(created);
+      changedIds.add(created.id);
+      await persistArcadeSessions(working, usingSupabase, changedIds, nowMs);
+      return {
+        allowance: computeArcadeAllowance(working, nowMs),
+        session: created,
+        shouldPause: false,
+      };
+    }
+
+    if (params.action === "heartbeat") {
+      const target = working.find(
+        (s) =>
+          s.endedAt === null &&
+          (params.sessionId ? s.id === params.sessionId : s.tabId === params.tabId)
+      );
+
+      if (!target) {
+        if (changedIds.size > 0) {
+          await persistArcadeSessions(working, usingSupabase, changedIds, nowMs);
+        }
+        return {
+          allowance: computeArcadeAllowance(working, nowMs),
+          session: null,
+          shouldPause: true,
+          reason: "session_not_active",
+        };
+      }
+
+      target.lastHeartbeatAt = nowIso;
+      changedIds.add(target.id);
+
+      const allowance = computeArcadeAllowance(working, nowMs);
+      if (allowance.isExhausted) {
+        target.endedAt = nowIso;
+        target.endReason = "limit_reached";
+        await persistArcadeSessions(working, usingSupabase, changedIds, nowMs);
+        return {
+          allowance: computeArcadeAllowance(working, nowMs),
+          session: target,
+          shouldPause: true,
+          reason: "limit_reached",
+        };
+      }
+
+      await persistArcadeSessions(working, usingSupabase, changedIds, nowMs);
+      return {
+        allowance,
+        session: target,
+        shouldPause: false,
+      };
+    }
+
+    // pause or end
+    const endReason: ArcadeSessionEndReason =
+      params.action === "pause" ? "paused" : "closed";
+    let closedSession: ArcadeSessionRecord | null = null;
+
+    working = working.map((s) => {
+      if (s.endedAt !== null) return s;
+      const matches = params.sessionId
+        ? s.id === params.sessionId
+        : s.tabId === params.tabId;
+      if (!matches) return s;
+      changedIds.add(s.id);
+      closedSession = {
+        ...s,
+        lastHeartbeatAt: nowIso,
+        endedAt: nowIso,
+        endReason,
+      };
+      return closedSession;
+    });
+
+    if (changedIds.size > 0) {
+      await persistArcadeSessions(working, usingSupabase, changedIds, nowMs);
+    }
+
+    return {
+      allowance: computeArcadeAllowance(working, nowMs),
+      session: closedSession,
+      shouldPause: false,
+    };
+  });
 }

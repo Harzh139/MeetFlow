@@ -928,7 +928,7 @@ export function DashboardView({
         <TaskEditModal
           task={editingTask}
           onClose={() => setEditingTask(null)}
-          onSave={onUpdateTask}
+          onSave={(patch) => onUpdateTask(editingTask.id, patch)}
         />
       )}
     </div>
