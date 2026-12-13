@@ -35,6 +35,7 @@ import {
 } from "@/lib/wispr-mcp";
 import { queryMeetingMemory, retrieveRelevantMemory } from "@/lib/memory";
 import { computeWeeklyInsights, generateWeeklyAiReview } from "@/lib/insights";
+import { isMyTask, isOwnerMatchingUser } from "@/lib/ownership";
 import { syncMeetingsFromProvider } from "@/lib/sync";
 import {
   deleteCommitmentById,
@@ -859,5 +860,20 @@ describe("MeetFlow Full Platform Test Suite", () => {
     });
     expect(deepParsed.transcriptChunk).toBe("Harsh: Reviewing Q4 launch checklist.");
     expect(deepParsed.summary).toBe("Reviewed Q4 launch checklist.");
+  });
+
+  it("matches only user-owned tasks via isOwnerMatchingUser and isMyTask", () => {
+    expect(isOwnerMatchingUser("Harsh", "Harsh")).toBe(true);
+    expect(isOwnerMatchingUser("Harsh Sharma", "Harsh")).toBe(true);
+    expect(isOwnerMatchingUser("Harsh", "Harsh Sharma")).toBe(true);
+    expect(isOwnerMatchingUser("me", "Harsh")).toBe(true);
+    expect(isOwnerMatchingUser("Harshita", "Harsh")).toBe(false);
+    expect(isOwnerMatchingUser("Priya", "Harsh")).toBe(false);
+
+    expect(isMyTask({ category: "mine", assignedPerson: "Harsh" }, "Harsh")).toBe(true);
+    expect(isMyTask({ category: "other", assignedPerson: "Priya" }, "Harsh")).toBe(false);
+    expect(isMyTask({ category: "other", assignedPerson: "Harsh" }, "Harsh")).toBe(false);
+    expect(isMyTask({ category: "suggested", assignedPerson: "Priya" }, "Harsh")).toBe(false);
+    expect(isMyTask({ category: "mine", assignedPerson: "Priya" }, "Harsh")).toBe(false);
   });
 });

@@ -1,4 +1,5 @@
 import { analyzeMeetingTranscript } from "@/lib/gemini";
+import { isOwnerMatchingUser } from "@/lib/ownership";
 import { getTodayDateString } from "@/lib/rollover";
 import {
   findMeetingByExternalId,
@@ -161,26 +162,23 @@ export async function syncMeetingsFromProvider(params: {
           fallbackModel: settings.fallbackModel || null,
         });
 
-        const tasksToCreate: Omit<CreateTaskInput, "sourceMeetingId">[] = [
-          ...aiResult.analysis.myActionItems.map((t) => ({
-            ...t,
-            category: "mine" as const,
-            scheduledDate: today,
-            confirmed: t.assignmentType === "explicit",
-          })),
-          ...aiResult.analysis.otherActionItems.map((t) => ({
-            ...t,
-            category: "other" as const,
-            scheduledDate: today,
-            confirmed: t.assignmentType === "explicit",
-          })),
-          ...aiResult.analysis.suggestedActions.map((t) => ({
-            ...t,
-            category: "suggested" as const,
-            scheduledDate: today,
-            confirmed: false, // Always require user confirmation for inferred/unclear/suggested
-          })),
-        ];
+        // Only create tasks explicitly assigned to the user (settings.userIdentity).
+        // Team tasks (otherActionItems) and unconfirmed suggestions remain on meeting.analysis
+        // for reference without cluttering the user's personal task list.
+        const tasksToCreate: Omit<CreateTaskInput, "sourceMeetingId">[] =
+          aiResult.analysis.myActionItems
+            .filter(
+              (t) =>
+                !t.assignedPerson ||
+                isOwnerMatchingUser(t.assignedPerson, settings.userIdentity)
+            )
+            .map((t) => ({
+              ...t,
+              assignedPerson: t.assignedPerson?.trim() || settings.userIdentity,
+              category: "mine" as const,
+              scheduledDate: today,
+              confirmed: t.assignmentType === "explicit",
+            }));
 
         const saved = await saveMeetingWithTasks({
           meeting: {

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   CalendarDays,
   CheckCircle2,
@@ -34,6 +34,7 @@ import { InsightsView } from "@/components/InsightsView";
 import { ArcadeView } from "@/components/arcade/ArcadeView";
 import { SettingsView } from "@/components/SettingsView";
 import { MeetFlowAssistantPanel } from "@/components/assistant/MeetFlowAssistantPanel";
+import { isMyTask } from "@/lib/ownership";
 
 type ActiveNav =
   | "overview"
@@ -485,7 +486,12 @@ export function MeetFlowApp() {
     );
   }
 
-  const openTasksCount = tasks.filter((t) => t.status !== "completed").length;
+  const myTasks = useMemo(
+    () => tasks.filter((t) => isMyTask(t, settings.userIdentity)),
+    [tasks, settings.userIdentity]
+  );
+
+  const openTasksCount = myTasks.filter((t) => t.status !== "completed").length;
 
   const navItems: Array<{
     id: ActiveNav;
@@ -746,7 +752,7 @@ export function MeetFlowApp() {
             <>
               {activeNav === "overview" && (
                 <OverviewView
-                  tasks={tasks}
+                  tasks={myTasks}
                   meetings={meetings}
                   commitments={commitments}
                   today={systemStatus.today}
@@ -772,7 +778,7 @@ export function MeetFlowApp() {
 
               {activeNav === "tasks" && (
                 <TasksView
-                  tasks={tasks}
+                  tasks={myTasks}
                   today={systemStatus.today}
                   userIdentity={settings.userIdentity}
                   rollingOver={rollingOver}
@@ -818,7 +824,7 @@ export function MeetFlowApp() {
 
               {activeNav === "calendar" && (
                 <CalendarView
-                  tasks={tasks}
+                  tasks={myTasks}
                   today={systemStatus.today}
                   onRescheduleTask={(taskId, newScheduledDate) =>
                     handleUpdateTask(taskId, {
