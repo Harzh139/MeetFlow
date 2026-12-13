@@ -234,6 +234,9 @@ export function SettingsView({
         return;
       }
       const rec = data.syncRecord as SyncHistoryRecord;
+      if (data.listDiagnostics) {
+        setWisprDiagnostics(data.listDiagnostics);
+      }
       if (rec.errorMessage) {
         setWisprError(rec.errorMessage);
       }
@@ -241,10 +244,19 @@ export function SettingsView({
         rec.meetingsPendingTranscript > 0
           ? `, ${rec.meetingsPendingTranscript} pending transcript`
           : "";
-      onToast(
-        `Sync complete: ${rec.meetingsChecked} checked, ${rec.meetingsProcessed} processed, ${rec.tasksCreated} tasks created, ${rec.meetingsSkippedDuplicate} skipped${pendingNote}.`,
-        rec.status === "failed" ? "error" : "success"
-      );
+      const activeSkipped = Array.isArray(data.skippedActiveIds)
+        ? data.skippedActiveIds.length
+        : 0;
+      const activeNote =
+        activeSkipped > 0 ? `, ${activeSkipped} in progress` : "";
+      if (rec.status === "failed" && rec.errorMessage) {
+        onToast(`Sync failed: ${rec.errorMessage}`, "error");
+      } else {
+        onToast(
+          `Sync complete: ${rec.meetingsChecked} checked, ${rec.meetingsProcessed} processed, ${rec.tasksCreated} tasks created, ${rec.meetingsSkippedDuplicate} skipped${pendingNote}${activeNote}.`,
+          rec.status === "failed" ? "error" : "success"
+        );
+      }
       await loadWisprAndSync();
       await onSyncCompleted();
     } catch (err) {

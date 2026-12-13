@@ -14,6 +14,7 @@ import {
   decryptToken,
   refreshWisprTokensIfNeeded,
   WisprFlowMcpClient,
+  type WisprListMeetingsDiagnostics,
   type WisprMeetingProvider,
 } from "@/lib/wispr-mcp";
 import type { MeetingRecord, SyncHistoryRecord } from "@/types/meetflow";
@@ -23,6 +24,8 @@ export interface MeetingSyncSummary {
   processedMeetings: MeetingRecord[];
   pendingTranscriptIds: string[];
   skippedDuplicateIds: string[];
+  skippedActiveIds: string[];
+  listDiagnostics: WisprListMeetingsDiagnostics | null;
   errors: Array<{ externalId: string; title: string; error: string }>;
 }
 
@@ -44,7 +47,9 @@ export async function syncMeetingsFromProvider(params: {
   const processedMeetings: MeetingRecord[] = [];
   const pendingTranscriptIds: string[] = [];
   const skippedDuplicateIds: string[] = [];
+  const skippedActiveIds: string[] = [];
   const errors: Array<{ externalId: string; title: string; error: string }> = [];
+  let listDiagnostics: WisprListMeetingsDiagnostics | null = null;
 
   let meetingsChecked = 0;
   let tasksCreated = 0;
@@ -52,12 +57,27 @@ export async function syncMeetingsFromProvider(params: {
   let topLevelError: string | null = null;
 
   try {
-    const remoteMeetings = await params.provider.listRecentMeetings({ limit: 25 });
+    let remoteMeetings;
+    if (params.provider.listRecentMeetingsWithDiagnostics) {
+      const diag = await params.provider.listRecentMeetingsWithDiagnostics({
+        limit: 25,
+      });
+      remoteMeetings = diag.meetings;
+      listDiagnostics = {
+        toolName: diag.toolName,
+        toolParams: diag.toolParams,
+        requiredParams: diag.requiredParams,
+        attempts: diag.attempts,
+      };
+    } else {
+      remoteMeetings = await params.provider.listRecentMeetings({ limit: 25 });
+    }
     meetingsChecked = remoteMeetings.length;
 
     for (const remote of remoteMeetings) {
       // 1. Only process meetings that have ended
       if (!remote.hasEnded) {
+        skippedActiveIds.push(remote.externalId);
         continue;
       }
 
@@ -203,6 +223,8 @@ export async function syncMeetingsFromProvider(params: {
     processedMeetings,
     pendingTranscriptIds,
     skippedDuplicateIds,
+    skippedActiveIds,
+    listDiagnostics,
     errors,
   };
 }

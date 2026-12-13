@@ -19,12 +19,14 @@ import {
   assertReadOnlyTool,
   buildGetMeetingArgs,
   buildWisprAuthorizationRequest,
+  clampLimitToSchema,
   createDemoWisprProvider,
   decryptToken,
   encryptToken,
   exchangeWisprAuthorizationCode,
   extractMeetingsFromPayload,
   extractStartCharOffset,
+  normalizeRemoteMeeting,
   parseTranscriptPage,
   parseWwwAuthenticateHeader,
   refreshWisprTokensIfNeeded,
@@ -809,5 +811,53 @@ describe("MeetFlow Full Platform Test Suite", () => {
         await deleteMeetingById(m.id);
       }
     }
+  });
+
+  it("clamps MCP limit to schema bounds and handles timezone-naive or unparseable ended_at in normalizeRemoteMeeting", () => {
+    expect(clampLimitToSchema(25, { type: "integer", maximum: 10 })).toBe(10);
+    expect(clampLimitToSchema(25, { type: "integer", exclusiveMaximum: 21 })).toBe(20);
+    expect(clampLimitToSchema(0, { type: "integer", minimum: 1, maximum: 50 })).toBe(1);
+    expect(clampLimitToSchema(25, { type: "integer" })).toBe(25);
+
+    // Timezone-naive local timestamp (e.g. IST meeting parsed on UTC server) should not be falsely marked active
+    const futureNaive = new Date(Date.now() + 5 * 60 * 60 * 1000)
+      .toISOString()
+      .replace("Z", "");
+    const naiveMeeting = normalizeRemoteMeeting({
+      meeting_id: "naive-tz-1",
+      title: "IST Local Time Meeting",
+      started_at: futureNaive,
+    });
+    expect(naiveMeeting?.hasEnded).toBe(true);
+
+    // Unparseable ended_at string should still be treated as ended
+    const unparseableEnded = normalizeRemoteMeeting({
+      meeting_id: "unparseable-ended-1",
+      title: "Formatted End Time Meeting",
+      ended_at: "Today at 3:00 PM IST",
+    });
+    expect(unparseableEnded?.hasEnded).toBe(true);
+
+    // Explicit future UTC ISO timestamp without content remains not-yet-ended
+    const futureUtc = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString();
+    const upcomingUtc = normalizeRemoteMeeting({
+      meeting_id: "future-utc-1",
+      title: "Upcoming Sync",
+      started_at: futureUtc,
+      ended_at: futureUtc,
+    });
+    expect(upcomingUtc?.hasEnded).toBe(false);
+
+    // Double-nested transcript_text payload extracts cleanly
+    const deepParsed = parseTranscriptPage({
+      data: {
+        meeting: {
+          transcript_text: "Harsh: Reviewing Q4 launch checklist.",
+          ai_summary: "Reviewed Q4 launch checklist.",
+        },
+      },
+    });
+    expect(deepParsed.transcriptChunk).toBe("Harsh: Reviewing Q4 launch checklist.");
+    expect(deepParsed.summary).toBe("Reviewed Q4 launch checklist.");
   });
 });

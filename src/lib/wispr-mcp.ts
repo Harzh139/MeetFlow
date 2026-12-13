@@ -96,12 +96,28 @@ export interface WisprRemoteMeeting {
   calendarEventId?: string | null;
 }
 
+export interface WisprListMeetingsDiagnostics {
+  toolName: string;
+  toolParams: string[];
+  requiredParams: string[];
+  attempts: Array<{
+    args: Record<string, unknown>;
+    parsedCount: number;
+    error: string | null;
+    rawPreview: string | null;
+  }>;
+}
+
 export interface WisprMeetingProvider {
   readonly providerName: "wispr_flow" | "wispr_flow_demo";
   listRecentMeetings(options?: {
     sinceIso?: string;
     limit?: number;
   }): Promise<WisprRemoteMeeting[]>;
+  listRecentMeetingsWithDiagnostics?(options?: {
+    sinceIso?: string;
+    limit?: number;
+  }): Promise<{ meetings: WisprRemoteMeeting[] } & WisprListMeetingsDiagnostics>;
   getFullTranscript(externalMeetingId: string): Promise<{
     transcript: string | null;
     summary: string | null;
@@ -850,8 +866,13 @@ export function normalizeRemoteMeeting(
       ? new Date(parsedDateMs).toISOString().slice(0, 10)
       : new Date().toISOString().slice(0, 10);
 
-  const startedMs = startedAt ? Date.parse(String(startedAt)) : NaN;
-  const endedMs = endedAt ? Date.parse(String(endedAt)) : NaN;
+  const startedStr = startedAt ? String(startedAt).trim() : "";
+  const endedStr = endedAt ? String(endedAt).trim() : "";
+  const startedMs = startedStr ? Date.parse(startedStr) : NaN;
+  const endedMs = endedStr ? Date.parse(endedStr) : NaN;
+  const hasExplicitTimezone = (value: string) =>
+    /(?:Z|[+-]\d{2}:?\d{2})$/i.test(value);
+  const TZ_SKEW_TOLERANCE_MS = 14 * 60 * 60 * 1000;
   const statusStr = String(raw.status ?? "").toLowerCase();
   const explicitlyActive = [
     "in_progress",
@@ -864,18 +885,31 @@ export function normalizeRemoteMeeting(
     "upcoming",
   ].includes(statusStr);
 
+  const hasContentInline = Boolean(
+    raw.transcript || raw.summary || raw.notes || raw.content || raw.markdown
+  );
   const nowMs = Date.now();
+  const endedAtIndicatesDone =
+    Boolean(endedStr) &&
+    (Number.isNaN(endedMs) ||
+      endedMs <= nowMs ||
+      (!hasExplicitTimezone(endedStr) && endedMs <= nowMs + TZ_SKEW_TOLERANCE_MS));
+  const startedAtIndicatesDone =
+    !endedStr &&
+    (Number.isNaN(startedMs) ||
+      startedMs <= nowMs - 2 * 60 * 1000 ||
+      (!hasExplicitTimezone(startedStr) &&
+        startedMs <= nowMs + TZ_SKEW_TOLERANCE_MS));
+
   const hasEnded = explicitlyActive
     ? false
     : statusStr === "completed" ||
       statusStr === "ended" ||
       statusStr === "finished" ||
       statusStr === "processed" ||
-      (!Number.isNaN(endedMs) && endedMs <= nowMs) ||
-      (!endedAt &&
-        (Boolean(raw.transcript || raw.summary || raw.notes || raw.content) ||
-          (!Number.isNaN(startedMs) && startedMs <= nowMs - 2 * 60 * 1000) ||
-          Number.isNaN(startedMs)));
+      hasContentInline ||
+      endedAtIndicatesDone ||
+      startedAtIndicatesDone;
 
   const attendees = normalizeAttendeesList(raw.attendees ?? raw.participants);
 
@@ -1109,6 +1143,37 @@ export function extractMeetingsFromPayload(payload: unknown): WisprRemoteMeeting
   return [];
 }
 
+/**
+ * Clamps a requested page/result limit to any `minimum`/`maximum` bounds declared
+ * in the MCP tool's JSON Schema property definition.
+ */
+export function clampLimitToSchema(
+  requested: number,
+  propSchema: unknown
+): number {
+  let value = Math.max(1, Math.floor(requested));
+  if (propSchema && typeof propSchema === "object") {
+    const schema = propSchema as {
+      minimum?: number;
+      maximum?: number;
+      exclusiveMaximum?: number;
+    };
+    if (typeof schema.maximum === "number" && Number.isFinite(schema.maximum)) {
+      value = Math.min(value, Math.max(1, Math.floor(schema.maximum)));
+    }
+    if (
+      typeof schema.exclusiveMaximum === "number" &&
+      Number.isFinite(schema.exclusiveMaximum)
+    ) {
+      value = Math.min(value, Math.max(1, Math.ceil(schema.exclusiveMaximum) - 1));
+    }
+    if (typeof schema.minimum === "number" && Number.isFinite(schema.minimum)) {
+      value = Math.max(value, Math.ceil(schema.minimum));
+    }
+  }
+  return value;
+}
+
 export interface WisprToolInfo {
   name: string;
   description: string | null;
@@ -1207,31 +1272,45 @@ export function parseTranscriptPage(page: unknown): {
   }
 
   const rawObj = page as Record<string, unknown>;
-  // Unwrap nested { meeting: {...} } / { data: {...} } / { result: {...} } wrappers if present
-  const obj =
-    rawObj.transcript === undefined &&
-    rawObj.summary === undefined &&
-    rawObj.notes === undefined &&
-    rawObj.segments === undefined &&
-    rawObj.utterances === undefined
-      ? ((rawObj.meeting && typeof rawObj.meeting === "object"
-          ? rawObj.meeting
-          : rawObj.data && typeof rawObj.data === "object"
-            ? rawObj.data
-            : rawObj.result && typeof rawObj.result === "object"
-              ? rawObj.result
-              : rawObj) as Record<string, unknown>)
-      : rawObj;
+  // Unwrap nested { meeting: {...} } / { data: { meeting: {...} } } / { result: {...} } wrappers if present
+  const unwrapMeetingObj = (candidate: Record<string, unknown>): Record<string, unknown> => {
+    if (
+      candidate.transcript !== undefined ||
+      candidate.transcript_text !== undefined ||
+      candidate.full_transcript !== undefined ||
+      candidate.summary !== undefined ||
+      candidate.notes !== undefined ||
+      candidate.meeting_notes !== undefined ||
+      candidate.segments !== undefined ||
+      candidate.utterances !== undefined
+    ) {
+      return candidate;
+    }
+    for (const key of ["meeting", "data", "result"]) {
+      const nested = candidate[key];
+      if (nested && typeof nested === "object" && !Array.isArray(nested)) {
+        return unwrapMeetingObj(nested as Record<string, unknown>);
+      }
+    }
+    return candidate;
+  };
+  const obj = unwrapMeetingObj(rawObj);
 
   const nextStartChar = extractStartCharOffset(obj) ?? extractStartCharOffset(rawObj);
   let transcriptChunk: string | null = null;
 
-  if (typeof obj.transcript === "string" && obj.transcript.trim()) {
-    transcriptChunk = stripTruncationMarker(obj.transcript);
-  } else if (Array.isArray(obj.transcript)) {
-    transcriptChunk = formatTranscriptSegments(obj.transcript);
-  } else if (obj.transcript && typeof obj.transcript === "object") {
-    const tObj = obj.transcript as Record<string, unknown>;
+  const rawTranscript =
+    obj.transcript ??
+    obj.transcript_text ??
+    obj.full_transcript ??
+    obj.verbatim_transcript;
+
+  if (typeof rawTranscript === "string" && rawTranscript.trim()) {
+    transcriptChunk = stripTruncationMarker(rawTranscript);
+  } else if (Array.isArray(rawTranscript)) {
+    transcriptChunk = formatTranscriptSegments(rawTranscript);
+  } else if (rawTranscript && typeof rawTranscript === "object") {
+    const tObj = rawTranscript as Record<string, unknown>;
     if (typeof tObj.text === "string" && tObj.text.trim()) {
       transcriptChunk = stripTruncationMarker(tObj.text);
     } else if (typeof tObj.content === "string" && tObj.content.trim()) {
@@ -1247,11 +1326,20 @@ export function parseTranscriptPage(page: unknown): {
     transcriptChunk = formatTranscriptSegments(obj.utterances);
   }
 
+  const rawSummary = obj.summary ?? obj.ai_summary ?? obj.overview;
   const summary =
-    typeof obj.summary === "string" && obj.summary.trim()
-      ? obj.summary.trim()
+    typeof rawSummary === "string" && rawSummary.trim()
+      ? rawSummary.trim()
       : null;
-  const rawNotes = obj.notes ?? obj.content ?? obj.markdown;
+  const rawNotes =
+    obj.notes ??
+    obj.meeting_notes ??
+    obj.ai_notes ??
+    obj.formatted_notes ??
+    obj.content ??
+    obj.markdown ??
+    obj.body ??
+    obj.text;
   const notes =
     typeof rawNotes === "string" && rawNotes.trim()
       ? stripTruncationMarker(rawNotes)
@@ -1447,12 +1535,24 @@ export class WisprFlowMcpClient implements WisprMeetingProvider {
       );
       const propNames = Object.keys(schemaProps);
 
+      const limitKey =
+        "limit" in schemaProps
+          ? "limit"
+          : "page_size" in schemaProps
+            ? "page_size"
+            : "max_results" in schemaProps
+              ? "max_results"
+              : "count" in schemaProps
+                ? "count"
+                : null;
+      const requestedLimit = options?.limit ?? 25;
+      const clampedLimit = limitKey
+        ? clampLimitToSchema(requestedLimit, schemaProps[limitKey])
+        : requestedLimit;
       const baseArgs: Record<string, unknown> = {};
-      const limit = options?.limit ?? 25;
-      if ("limit" in schemaProps) baseArgs.limit = limit;
-      else if ("page_size" in schemaProps) baseArgs.page_size = limit;
-      else if ("max_results" in schemaProps) baseArgs.max_results = limit;
-      else if ("count" in schemaProps) baseArgs.count = limit;
+      if (limitKey) {
+        baseArgs[limitKey] = clampedLimit;
+      }
 
       const applyDateWindow = (
         target: Record<string, unknown>,
@@ -1496,42 +1596,62 @@ export class WisprFlowMcpClient implements WisprMeetingProvider {
       };
 
       // Build ordered candidate argument sets to handle Wispr Flow MCP's search_meetings
-      // filter requirements cleanly without silently returning 0 meetings.
+      // filter & limit requirements cleanly without silently returning 0 meetings.
       const candidateArgsList: Record<string, unknown>[] = [];
-
-      // Attempt 1: default args (with explicit sinceIso if provided, and query="" only if required)
-      const attempt1: Record<string, unknown> = { ...baseArgs };
-      if (options?.sinceIso) {
-        applyDateWindow(attempt1, options.sinceIso);
-      }
-      if (requiredProps.has("query") && !("query" in attempt1)) {
-        attempt1.query = "";
-      }
-      candidateArgsList.push(attempt1);
-
-      // Attempt 2: 30-day lookback date window (handles search_meetings requiring a date filter)
-      const thirtyDaysAgoIso = new Date(
-        Date.now() - 30 * 24 * 60 * 60 * 1000
-      ).toISOString();
-      const attempt2: Record<string, unknown> = { ...baseArgs };
-      applyDateWindow(attempt2, options?.sinceIso ?? thirtyDaysAgoIso);
-      if (requiredProps.has("query")) {
-        attempt2.query = "";
-      }
-      if (JSON.stringify(attempt2) !== JSON.stringify(attempt1)) {
-        candidateArgsList.push(attempt2);
-      }
-
-      // Attempt 3: broad semantic query when `query` is supported and prior attempts returned 0
-      if ("query" in schemaProps) {
-        const attempt3: Record<string, unknown> = {
-          ...baseArgs,
-          query: "meeting",
-        };
-        if (options?.sinceIso) {
-          applyDateWindow(attempt3, options.sinceIso);
+      const seenCandidateKeys = new Set<string>();
+      const pushCandidate = (candidate: Record<string, unknown>) => {
+        const key = JSON.stringify(candidate);
+        if (!seenCandidateKeys.has(key)) {
+          seenCandidateKeys.add(key);
+          candidateArgsList.push(candidate);
         }
-        candidateArgsList.push(attempt3);
+      };
+
+      const addCandidatesForBase = (argsBase: Record<string, unknown>) => {
+        // Attempt A: default args (with explicit sinceIso if provided, and query="" only if required)
+        const a1: Record<string, unknown> = { ...argsBase };
+        if (options?.sinceIso) {
+          applyDateWindow(a1, options.sinceIso);
+        }
+        if (requiredProps.has("query") && !("query" in a1)) {
+          a1.query = "";
+        }
+        pushCandidate(a1);
+
+        // Attempt B: 30-day lookback date window (handles search_meetings requiring a date filter)
+        const thirtyDaysAgoIso = new Date(
+          Date.now() - 30 * 24 * 60 * 60 * 1000
+        ).toISOString();
+        const a2: Record<string, unknown> = { ...argsBase };
+        applyDateWindow(a2, options?.sinceIso ?? thirtyDaysAgoIso);
+        if (requiredProps.has("query")) {
+          a2.query = "";
+        }
+        pushCandidate(a2);
+
+        // Attempt C: broad semantic query when `query` is supported and prior attempts returned 0
+        if ("query" in schemaProps) {
+          const a3: Record<string, unknown> = {
+            ...argsBase,
+            query: "meeting",
+          };
+          if (options?.sinceIso) {
+            applyDateWindow(a3, options.sinceIso);
+          }
+          pushCandidate(a3);
+        }
+      };
+
+      addCandidatesForBase(baseArgs);
+
+      // Fallback: if the server has an undocumented limit cap (e.g. max 10 or 20) where
+      // Verify's limit=5 succeeds but Sync's limit=25 fails or returns 0, retry with limit=5
+      // and with no limit parameter.
+      if (limitKey && clampedLimit > 5) {
+        addCandidatesForBase({ [limitKey]: 5 });
+        addCandidatesForBase({});
+      } else if (limitKey) {
+        addCandidatesForBase({});
       }
 
       const attempts: Array<{
@@ -1662,11 +1782,27 @@ export class WisprFlowMcpClient implements WisprMeetingProvider {
           cursor,
         });
 
-        const page = await this.callReadOnlyTool(
-          client,
-          transcriptTool.name,
-          args
-        );
+        let page: unknown;
+        try {
+          page = await this.callReadOnlyTool(
+            client,
+            transcriptTool.name,
+            args
+          );
+        } catch (err) {
+          // If the server rejects `view_transcript` on page 1, retry with just the meeting ID
+          if (pagesFetched === 0 && "view_transcript" in args) {
+            const fallbackArgs = { ...args };
+            delete fallbackArgs.view_transcript;
+            page = await this.callReadOnlyTool(
+              client,
+              transcriptTool.name,
+              fallbackArgs
+            );
+          } else {
+            throw err;
+          }
+        }
         pagesFetched++;
 
         const parsed = parseTranscriptPage(page);
