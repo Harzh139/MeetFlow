@@ -25,6 +25,7 @@ export interface MeetingSyncSummary {
   pendingTranscriptIds: string[];
   skippedDuplicateIds: string[];
   skippedActiveIds: string[];
+  remainingUnprocessedCount: number;
   listDiagnostics: WisprListMeetingsDiagnostics | null;
   errors: Array<{ externalId: string; title: string; error: string }>;
 }
@@ -35,12 +36,16 @@ export interface MeetingSyncSummary {
  * - Prevents duplicate processing using `externalMeetingId` + `sourceProvider`.
  * - Explicitly requests full paginated transcripts when missing or partial.
  * - Analyzes newly available meetings via Gemini (with fallback) and saves tasks + commitments.
+ * - Supports `maxMeetingsToProcess` and `timeBudgetMs` so serverless invocations never time out.
  */
 export async function syncMeetingsFromProvider(params: {
   provider: WisprMeetingProvider;
   forceMockAi?: boolean;
+  maxMeetingsToProcess?: number;
+  timeBudgetMs?: number;
 }): Promise<MeetingSyncSummary> {
-  const startedAt = new Date().toISOString();
+  const startedMs = Date.now();
+  const startedAt = new Date(startedMs).toISOString();
   const settings = await getUserSettings();
   const today = getTodayDateString(new Date(), settings.timezone);
 
@@ -50,6 +55,7 @@ export async function syncMeetingsFromProvider(params: {
   const skippedActiveIds: string[] = [];
   const errors: Array<{ externalId: string; title: string; error: string }> = [];
   let listDiagnostics: WisprListMeetingsDiagnostics | null = null;
+  let remainingUnprocessedCount = 0;
 
   let meetingsChecked = 0;
   let tasksCreated = 0;
@@ -74,6 +80,7 @@ export async function syncMeetingsFromProvider(params: {
     }
     meetingsChecked = remoteMeetings.length;
 
+    let attemptedThisRun = 0;
     for (const remote of remoteMeetings) {
       // 1. Only process meetings that have ended
       if (!remote.hasEnded) {
@@ -90,6 +97,23 @@ export async function syncMeetingsFromProvider(params: {
         skippedDuplicateIds.push(remote.externalId);
         continue;
       }
+
+      // 2b. Respect batch size & time budget so serverless requests never time out.
+      // Always allow at least 1 meeting per run so sync makes forward progress.
+      const hitBatchLimit =
+        typeof params.maxMeetingsToProcess === "number" &&
+        params.maxMeetingsToProcess > 0 &&
+        attemptedThisRun >= params.maxMeetingsToProcess;
+      const hitTimeBudget =
+        attemptedThisRun > 0 &&
+        typeof params.timeBudgetMs === "number" &&
+        params.timeBudgetMs > 0 &&
+        Date.now() - startedMs >= params.timeBudgetMs;
+      if (hitBatchLimit || hitTimeBudget) {
+        remainingUnprocessedCount++;
+        continue;
+      }
+      attemptedThisRun++;
 
       // 3. Always fetch full transcript via get_meeting when not already inlined or truncated.
       // Wispr Flow's search_meetings returns lightweight metadata without the transcript inline.
@@ -224,6 +248,7 @@ export async function syncMeetingsFromProvider(params: {
     pendingTranscriptIds,
     skippedDuplicateIds,
     skippedActiveIds,
+    remainingUnprocessedCount,
     listDiagnostics,
     errors,
   };
@@ -239,11 +264,23 @@ let syncInFlight: Promise<MeetingSyncSummary> | null = null;
 export async function runWisprMeetingSync(options?: {
   useDemo?: boolean;
   forceMockAi?: boolean;
+  maxMeetingsToProcess?: number;
+  timeBudgetMs?: number;
 }): Promise<MeetingSyncSummary> {
+  const isServerless = Boolean(
+    process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME
+  );
+  const maxMeetingsToProcess =
+    options?.maxMeetingsToProcess ?? (isServerless ? 2 : 5);
+  const timeBudgetMs =
+    options?.timeBudgetMs ?? (isServerless ? 20_000 : 60_000);
+
   if (options?.useDemo) {
     return syncMeetingsFromProvider({
       provider: createDemoWisprProvider(),
       forceMockAi: options.forceMockAi,
+      maxMeetingsToProcess,
+      timeBudgetMs,
     });
   }
 
@@ -266,6 +303,8 @@ export async function runWisprMeetingSync(options?: {
     const summary = await syncMeetingsFromProvider({
       provider: client,
       forceMockAi: options?.forceMockAi,
+      maxMeetingsToProcess,
+      timeBudgetMs,
     });
 
     await saveWisprTokens({

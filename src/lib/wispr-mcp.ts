@@ -1772,7 +1772,7 @@ export class WisprFlowMcpClient implements WisprMeetingProvider {
       let cursor: string | null = null;
       let startChar: number | null = null;
       let pagesFetched = 0;
-      const MAX_PAGES = 25;
+      const MAX_PAGES = 8;
 
       while (pagesFetched < MAX_PAGES) {
         const args = buildGetMeetingArgs({

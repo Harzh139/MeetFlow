@@ -92,6 +92,20 @@ export function SettingsView({
     }>;
   } | null>(null);
   const [syncing, setSyncing] = useState(false);
+  const [syncProgress, setSyncProgress] = useState<string | null>(null);
+
+  async function readJsonSafe(res: Response): Promise<Record<string, unknown>> {
+    const text = await res.text();
+    if (!text.trim()) return {};
+    try {
+      return JSON.parse(text) as Record<string, unknown>;
+    } catch {
+      const preview = text.trim().slice(0, 120);
+      throw new Error(
+        `Server returned a non-JSON response (HTTP ${res.status}): ${preview}`
+      );
+    }
+  }
 
   useEffect(() => {
     setForm(settings);
@@ -224,41 +238,79 @@ export function SettingsView({
   async function handleRunSync() {
     setSyncing(true);
     setWisprError(null);
+    setSyncProgress("Checking Wispr Flow meetings...");
     try {
-      const res = await fetch("/api/sync", { method: "POST" });
-      const data = await res.json();
-      if (!res.ok) {
-        const msg = data.error || "Meeting sync failed.";
-        setWisprError(msg);
-        onToast(msg, "error");
-        return;
-      }
-      const rec = data.syncRecord as SyncHistoryRecord;
-      if (data.listDiagnostics) {
-        setWisprDiagnostics(data.listDiagnostics);
-      }
-      if (rec.errorMessage) {
-        setWisprError(rec.errorMessage);
-      }
-      const pendingNote =
-        rec.meetingsPendingTranscript > 0
-          ? `, ${rec.meetingsPendingTranscript} pending transcript`
-          : "";
-      const activeSkipped = Array.isArray(data.skippedActiveIds)
-        ? data.skippedActiveIds.length
-        : 0;
-      const activeNote =
-        activeSkipped > 0 ? `, ${activeSkipped} in progress` : "";
-      if (rec.status === "failed" && rec.errorMessage) {
-        onToast(`Sync failed: ${rec.errorMessage}`, "error");
-      } else {
-        onToast(
-          `Sync complete: ${rec.meetingsChecked} checked, ${rec.meetingsProcessed} processed, ${rec.tasksCreated} tasks created, ${rec.meetingsSkippedDuplicate} skipped${pendingNote}${activeNote}.`,
-          rec.status === "failed" ? "error" : "success"
+      let totalProcessed = 0;
+      let totalTasksCreated = 0;
+      let lastChecked = 0;
+      let lastSkippedDuplicate = 0;
+      let lastPending = 0;
+      let lastActiveSkipped = 0;
+      let remaining = 0;
+      let lastStatus: SyncHistoryRecord["status"] = "success";
+      let lastErrorMessage: string | null = null;
+
+      const MAX_BATCHES = 12;
+      for (let batch = 1; batch <= MAX_BATCHES; batch++) {
+        const res = await fetch("/api/sync", { method: "POST" });
+        const data = await readJsonSafe(res);
+        if (!res.ok) {
+          const msg =
+            (typeof data.error === "string" && data.error) ||
+            "Meeting sync failed.";
+          setWisprError(msg);
+          onToast(msg, "error");
+          return;
+        }
+        const rec = data.syncRecord as SyncHistoryRecord;
+        if (data.listDiagnostics) {
+          setWisprDiagnostics(
+            data.listDiagnostics as NonNullable<typeof wisprDiagnostics>
+          );
+        }
+        lastChecked = rec.meetingsChecked;
+        lastSkippedDuplicate = rec.meetingsSkippedDuplicate;
+        lastPending = rec.meetingsPendingTranscript;
+        lastActiveSkipped = Array.isArray(data.skippedActiveIds)
+          ? data.skippedActiveIds.length
+          : 0;
+        totalProcessed += rec.meetingsProcessed;
+        totalTasksCreated += rec.tasksCreated;
+        lastStatus = rec.status;
+        if (rec.errorMessage) {
+          lastErrorMessage = rec.errorMessage;
+          setWisprError(rec.errorMessage);
+        }
+        remaining =
+          typeof data.remainingUnprocessedCount === "number"
+            ? data.remainingUnprocessedCount
+            : 0;
+
+        await loadWisprAndSync();
+        await onSyncCompleted();
+
+        if (rec.status === "failed" || remaining <= 0 || rec.meetingsProcessed === 0) {
+          break;
+        }
+        setSyncProgress(
+          `Synced ${totalProcessed} meeting${totalProcessed === 1 ? "" : "s"} (${remaining} remaining)...`
         );
       }
-      await loadWisprAndSync();
-      await onSyncCompleted();
+
+      const pendingNote =
+        lastPending > 0 ? `, ${lastPending} pending transcript` : "";
+      const activeNote =
+        lastActiveSkipped > 0 ? `, ${lastActiveSkipped} in progress` : "";
+      const remainingNote =
+        remaining > 0 ? `, ${remaining} more remaining (click Sync Now again)` : "";
+      if (lastStatus === "failed" && lastErrorMessage) {
+        onToast(`Sync failed: ${lastErrorMessage}`, "error");
+      } else {
+        onToast(
+          `Sync complete: ${lastChecked} checked, ${totalProcessed} processed, ${totalTasksCreated} tasks created, ${lastSkippedDuplicate} skipped${pendingNote}${activeNote}${remainingNote}.`,
+          lastStatus === "failed" ? "error" : "success"
+        );
+      }
     } catch (err) {
       const msg =
         err instanceof Error ? err.message : "Meeting sync failed.";
@@ -266,6 +318,7 @@ export function SettingsView({
       onToast(msg, "error");
     } finally {
       setSyncing(false);
+      setSyncProgress(null);
     }
   }
 
@@ -518,6 +571,12 @@ export function SettingsView({
             </div>
           </div>
 
+          {syncProgress && (
+            <div className="mt-3 flex items-center gap-2 rounded-xl border border-[var(--mf-accent-border)] bg-[var(--mf-accent-soft)] px-3.5 py-2 text-xs text-[var(--mf-accent-text)]">
+              <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
+              {syncProgress}
+            </div>
+          )}
           {wisprTestSummary && (
             <div className="mt-3 flex items-center gap-2 rounded-xl border border-emerald-500/25 bg-emerald-500/10 px-3.5 py-2 text-xs text-emerald-300">
               <CheckCircle2 className="h-4 w-4 shrink-0" />
