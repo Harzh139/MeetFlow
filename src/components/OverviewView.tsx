@@ -4,6 +4,7 @@ import React, { useMemo } from "react";
 import {
   AlertTriangle,
   ArrowRight,
+  Award,
   BrainCircuit,
   CalendarClock,
   CheckCircle2,
@@ -13,6 +14,7 @@ import {
   Gamepad2,
   Handshake,
   ListTodo,
+  MessageSquare,
   Plus,
   RefreshCw,
   ShieldAlert,
@@ -22,6 +24,7 @@ import {
 } from "lucide-react";
 import type {
   ArcadeAllowanceStatus,
+  ArenaMode,
   CommitmentRecord,
   MeetingRecord,
   TaskPriority,
@@ -29,6 +32,12 @@ import type {
 } from "@/types/meetflow";
 import { addCalendarDays, isEligibleForRollover, isTaskOverdue } from "@/lib/rollover";
 import { computeGamificationProfile } from "@/lib/gamification";
+import { getArenaModeConfig } from "@/lib/arena-theme";
+import {
+  ArenaCrestIcon,
+  HeadOfTableEmblem,
+  TribalPatternOverlay,
+} from "@/components/arena/ArenaGraphics";
 
 interface OverviewViewProps {
   tasks: TaskRecord[];
@@ -36,13 +45,23 @@ interface OverviewViewProps {
   commitments: CommitmentRecord[];
   today: string;
   userIdentity: string;
+  arenaMode: ArenaMode;
   gamificationEnabled: boolean;
   arcadeAllowance: ArcadeAllowanceStatus | null;
   rollingOver: boolean;
   onRunRollover: () => Promise<void>;
   onToggleTask: (task: TaskRecord) => Promise<void>;
+  onOpenAssistant: () => void;
   onNavigate: (
-    tab: "tasks" | "meetings" | "calendar" | "insights" | "arcade" | "settings",
+    tab:
+      | "tasks"
+      | "meetings"
+      | "commitments"
+      | "calendar"
+      | "insights"
+      | "championships"
+      | "arcade"
+      | "settings",
     opts?: { meetingId?: string; openAnalyze?: boolean; openNewTask?: boolean }
   ) => void;
 }
@@ -55,9 +74,9 @@ const PRIORITY_WEIGHT: Record<TaskPriority, number> = {
 };
 
 const PRIORITY_BADGE: Record<TaskPriority, string> = {
-  urgent: "bg-rose-500/15 text-rose-300 border border-rose-500/30",
-  high: "bg-amber-500/15 text-amber-300 border border-amber-500/30",
-  medium: "bg-sky-500/15 text-sky-300 border border-sky-500/30",
+  urgent: "bg-red-500/15 text-red-300 border border-red-500/35",
+  high: "bg-amber-500/15 text-amber-300 border border-amber-500/35",
+  medium: "bg-emerald-500/12 text-emerald-300 border border-emerald-500/30",
   low: "bg-zinc-500/15 text-zinc-300 border border-zinc-500/30",
 };
 
@@ -71,7 +90,9 @@ function getGreeting(): string {
 function formatReadableDate(iso: string): string {
   const match = iso.match(/^(\d{4})-(\d{2})-(\d{2})$/);
   if (!match) return iso;
-  const d = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])));
+  const d = new Date(
+    Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]))
+  );
   return d.toLocaleDateString("en-US", {
     weekday: "long",
     month: "long",
@@ -87,13 +108,16 @@ export function OverviewView({
   commitments,
   today,
   userIdentity,
+  arenaMode,
   gamificationEnabled,
   arcadeAllowance,
   rollingOver,
   onRunRollover,
   onToggleTask,
+  onOpenAssistant,
   onNavigate,
 }: OverviewViewProps) {
+  const modeConfig = getArenaModeConfig(arenaMode);
   const weekStart = addCalendarDays(today, -6);
   const threeDaysOut = addCalendarDays(today, 3);
 
@@ -110,7 +134,10 @@ export function OverviewView({
     [openTasks, today]
   );
   const meetingsThisWeek = useMemo(
-    () => meetings.filter((m) => m.meetingDate >= weekStart && m.meetingDate <= today),
+    () =>
+      meetings.filter(
+        (m) => m.meetingDate >= weekStart && m.meetingDate <= today
+      ),
     [meetings, weekStart, today]
   );
   const rolloverEligibleCount = useMemo(
@@ -122,7 +149,12 @@ export function OverviewView({
     [openTasks]
   );
   const openCommitments = useMemo(
-    () => commitments.filter((c) => c.status === "open" || c.status === "at_risk"),
+    () =>
+      commitments.filter((c) => c.status === "open" || c.status === "at_risk"),
+    [commitments]
+  );
+  const fulfilledCommitments = useMemo(
+    () => commitments.filter((c) => c.status === "completed"),
     [commitments]
   );
   const approachingCommitments = useMemo(
@@ -133,27 +165,42 @@ export function OverviewView({
     [openCommitments, threeDaysOut]
   );
 
-  // Today's priorities: ranked by overdue -> priority -> explicit deadline -> scheduled today
-  const todaysPriorities = useMemo(() => {
-    return [...openTasks]
-      .sort((a, b) => {
-        const aOverdue = isTaskOverdue(a, today) ? 1 : 0;
-        const bOverdue = isTaskOverdue(b, today) ? 1 : 0;
-        if (aOverdue !== bOverdue) return bOverdue - aOverdue;
-        if (PRIORITY_WEIGHT[a.priority] !== PRIORITY_WEIGHT[b.priority]) {
-          return PRIORITY_WEIGHT[b.priority] - PRIORITY_WEIGHT[a.priority];
-        }
-        if (a.explicitDeadline && b.explicitDeadline) {
-          return a.explicitDeadline.localeCompare(b.explicitDeadline);
-        }
-        if (a.explicitDeadline) return -1;
-        if (b.explicitDeadline) return 1;
-        return a.scheduledDate.localeCompare(b.scheduledDate);
-      })
-      .slice(0, 6);
+  // Ranked open tasks: Overdue -> Priority -> Explicit Deadline -> Scheduled Date
+  const rankedOpenTasks = useMemo(() => {
+    return [...openTasks].sort((a, b) => {
+      const aOverdue = isTaskOverdue(a, today) ? 1 : 0;
+      const bOverdue = isTaskOverdue(b, today) ? 1 : 0;
+      if (aOverdue !== bOverdue) return bOverdue - aOverdue;
+      if (PRIORITY_WEIGHT[a.priority] !== PRIORITY_WEIGHT[b.priority]) {
+        return PRIORITY_WEIGHT[b.priority] - PRIORITY_WEIGHT[a.priority];
+      }
+      if (a.explicitDeadline && b.explicitDeadline) {
+        return a.explicitDeadline.localeCompare(b.explicitDeadline);
+      }
+      if (a.explicitDeadline) return -1;
+      if (b.explicitDeadline) return 1;
+      return a.scheduledDate.localeCompare(b.scheduledDate);
+    });
   }, [openTasks, today]);
 
-  // Upcoming explicit deadlines in chronological order
+  // Section A: Head of the Table (#1 priority task)
+  const headOfTableTask = rankedOpenTasks[0] ?? null;
+
+  // Section B: Today's Match Plan (remaining top priorities)
+  const matchPlanTasks = rankedOpenTasks.slice(1, 6);
+
+  // Section E: Recent Victories (recently completed tasks)
+  const recentVictories = useMemo(() => {
+    return [...completedTasks]
+      .sort((a, b) =>
+        (b.completedAt ?? b.updatedAt).localeCompare(
+          a.completedAt ?? a.updatedAt
+        )
+      )
+      .slice(0, 4);
+  }, [completedTasks]);
+
+  // Section F: Upcoming Main Events (deadlines)
   const upcomingDeadlines = useMemo(() => {
     return openTasks
       .filter((t) => t.explicitDeadline !== null)
@@ -163,18 +210,18 @@ export function OverviewView({
       .slice(0, 5);
   }, [openTasks]);
 
-  // Recent meetings with task counts
+  // Recent Team Huddles
   const recentMeetings = useMemo(() => {
     return [...meetings]
       .sort((a, b) => b.meetingDate.localeCompare(a.meetingDate))
-      .slice(0, 4)
+      .slice(0, 3)
       .map((m) => ({
         meeting: m,
         taskCount: tasks.filter((t) => t.sourceMeetingId === m.id).length,
       }));
   }, [meetings, tasks]);
 
-  // Extract active blockers from recent meetings
+  // Active blockers from recent meetings
   const recentBlockers = useMemo(() => {
     const items: Array<{
       title: string;
@@ -195,49 +242,58 @@ export function OverviewView({
     return items.slice(0, 3);
   }, [meetings]);
 
-  // Dynamic, grounded daily briefing
+  // On-time completion rate from real completed tasks
+  const onTimeRate = useMemo(() => {
+    const withDeadlines = completedTasks.filter((t) => t.explicitDeadline);
+    if (withDeadlines.length === 0) {
+      return tasks.length > 0
+        ? Math.round((completedTasks.length / tasks.length) * 100)
+        : 100;
+    }
+    const onTime = withDeadlines.filter((t) => {
+      const doneDay = (t.completedAt ?? t.updatedAt).slice(0, 10);
+      return doneDay <= (t.explicitDeadline ?? doneDay);
+    });
+    return Math.round((onTime.length / withDeadlines.length) * 100);
+  }, [completedTasks, tasks.length]);
+
+  // Grounded daily summary
   const dailyBriefing = useMemo(() => {
-    const greeting = getGreeting();
     const highUrgentCount = openTasks.filter(
       (t) => t.priority === "urgent" || t.priority === "high"
     ).length;
 
     if (openTasks.length === 0) {
-      return `${greeting}, ${userIdentity}! Your queue is completely clear today. Analyze a new meeting or review your upcoming week in Calendar.`;
+      return `Your Match Card is completely clear today. Review your Team Huddles or plan upcoming milestones in Match Schedule.`;
     }
 
     const parts: string[] = [
-      `${greeting}, ${userIdentity}! You have ${openTasks.length} open task${openTasks.length === 1 ? "" : "s"}`,
+      `You have ${openTasks.length} active task${openTasks.length === 1 ? "" : "s"} on the Match Card`,
     ];
 
     if (highUrgentCount > 0) {
       parts.push(
-        `${highUrgentCount} ${highUrgentCount === 1 ? "is" : "are"} high priority`
+        `${highUrgentCount} Main Event priorit${highUrgentCount === 1 ? "y" : "ies"}`
       );
     }
     if (overdueTasks.length > 0) {
       parts.push(
-        `${overdueTasks.length} ${overdueTasks.length === 1 ? "is" : "are"} past explicit deadline`
+        `${overdueTasks.length} past explicit deadline`
       );
     }
     if (approachingCommitments.length > 0) {
       parts.push(
-        `${approachingCommitments.length} commitment${approachingCommitments.length === 1 ? "" : "s"} approaching deadline`
+        `${approachingCommitments.length} Player Contract${approachingCommitments.length === 1 ? "" : "s"} due soon`
       );
     }
 
     if (parts.length === 1) {
-      return `${parts[0]} — everything is on track with no overdue deadlines.`;
+      return `${parts[0]} — everything is on schedule with zero missed deadlines.`;
     }
-    return `${parts[0]}. ${parts.slice(1).join(", ")}.`;
-  }, [
-    userIdentity,
-    openTasks,
-    overdueTasks.length,
-    approachingCommitments.length,
-  ]);
+    return `${parts[0]}: ${parts.slice(1).join(", ")}.`;
+  }, [openTasks, overdueTasks.length, approachingCommitments.length]);
 
-  // Grounded suggested next actions
+  // Captain's Briefing recommended next actions
   const suggestedActions = useMemo(() => {
     const actions: Array<{
       label: string;
@@ -248,17 +304,17 @@ export function OverviewView({
 
     if (overdueTasks.length > 0) {
       actions.push({
-        label: `Tackle "${overdueTasks[0].title}"`,
-        detail: `Overdue since ${overdueTasks[0].explicitDeadline}`,
-        actionLabel: "View Overdue",
+        label: `Close overdue priority: "${overdueTasks[0].title}"`,
+        detail: `Original deadline: ${overdueTasks[0].explicitDeadline}`,
+        actionLabel: "Open Card",
         onClick: () => onNavigate("tasks"),
       });
     }
     if (rolloverEligibleCount > 0) {
       actions.push({
-        label: `Roll over ${rolloverEligibleCount} unfinished task${rolloverEligibleCount === 1 ? "" : "s"}`,
-        detail: "Move scheduled dates forward while preserving explicit deadlines",
-        actionLabel: "Run Rollover",
+        label: `Carry forward ${rolloverEligibleCount} unfinished task${rolloverEligibleCount === 1 ? "" : "s"}`,
+        detail: "Updates scheduled work date while keeping explicit deadlines intact",
+        actionLabel: "Roll Over",
         onClick: () => void onRunRollover(),
       });
     }
@@ -266,15 +322,15 @@ export function OverviewView({
       actions.push({
         label: `Follow up on "${approachingCommitments[0].commitment}"`,
         detail: `Owner: ${approachingCommitments[0].owner}`,
-        actionLabel: "Review",
-        onClick: () => onNavigate("insights"),
+        actionLabel: "Contracts",
+        onClick: () => onNavigate("commitments"),
       });
     }
-    if (actions.length === 0 && todaysPriorities.length > 0) {
+    if (actions.length === 0 && headOfTableTask) {
       actions.push({
-        label: `Focus on "${todaysPriorities[0].title}"`,
-        detail: `Priority: ${todaysPriorities[0].priority}`,
-        actionLabel: "Open Tasks",
+        label: `Execute "${headOfTableTask.title}"`,
+        detail: `Head of the Table · ${headOfTableTask.priority.toUpperCase()} priority`,
+        actionLabel: "Match Card",
         onClick: () => onNavigate("tasks"),
       });
     }
@@ -283,7 +339,7 @@ export function OverviewView({
     overdueTasks,
     rolloverEligibleCount,
     approachingCommitments,
-    todaysPriorities,
+    headOfTableTask,
     onNavigate,
     onRunRollover,
   ]);
@@ -296,33 +352,64 @@ export function OverviewView({
     [gamificationEnabled, tasks, meetings, commitments, today]
   );
 
+  const unlockedChampionships =
+    gamification?.achievements.filter((a) => a.unlocked) ?? [];
+
   const arcadeRemainingMins = arcadeAllowance
     ? Math.ceil(arcadeAllowance.remainingSeconds / 60)
     : 10;
 
   return (
     <div className="space-y-6">
-      {/* Welcome & Daily Briefing Hero */}
+      {/* TOP SECTION: WELCOME TO THE ARENA */}
       <section className="mf-card relative overflow-hidden p-6 sm:p-7">
         <div
-          className="pointer-events-none absolute -right-16 -top-16 h-56 w-56 rounded-full opacity-25 blur-3xl"
-          style={{ background: "var(--mf-accent)" }}
+          className="pointer-events-none absolute inset-0"
+          style={{ background: "var(--mf-hero-glow)" }}
         />
+        <TribalPatternOverlay className="absolute right-0 bottom-0 h-28 w-72 text-[var(--mf-accent-text)] opacity-60" />
+
         <div className="relative flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
           <div className="max-w-2xl">
-            <div className="inline-flex items-center gap-2 rounded-full border border-[var(--mf-accent-border)] bg-[var(--mf-accent-soft)] px-3 py-1 text-xs font-medium text-[var(--mf-accent-text)]">
-              <Sparkles className="h-3.5 w-3.5" />
-              <span>{formatReadableDate(today)}</span>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--mf-accent-border)] bg-[var(--mf-accent-soft)] px-3 py-1 text-xs font-medium text-[var(--mf-accent-text)]">
+                <ArenaCrestIcon className="h-3.5 w-3.5" />
+                <span>{formatReadableDate(today)}</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => onNavigate("settings")}
+                className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition hover:brightness-110 ${modeConfig.badgeStyle}`}
+                title="Switch Experience Mode in Control Room"
+              >
+                <span
+                  className="h-1.5 w-1.5 rounded-full"
+                  style={{ backgroundColor: modeConfig.accentHex }}
+                />
+                {modeConfig.name}
+              </button>
             </div>
-            <h1 className="mt-3 text-2xl font-semibold tracking-tight text-[var(--mf-text)] sm:text-3xl">
+
+            <h1 className="mt-3 text-2xl font-bold tracking-tight text-[var(--mf-text)] sm:text-3xl">
               {getGreeting()}, {userIdentity}
             </h1>
-            <p className="mt-2 text-sm leading-relaxed text-[var(--mf-text-secondary)] sm:text-[15px]">
+            <p className="mt-1 text-xs font-semibold uppercase tracking-widest text-[var(--mf-accent-text)]">
+              Plan like a captain. Execute like a champion.
+            </p>
+            <p className="mt-2 text-sm leading-relaxed text-[var(--mf-text-secondary)]">
               {dailyBriefing}
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              onClick={onOpenAssistant}
+              className="mf-btn-secondary inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold text-[var(--mf-accent-text)] sm:text-sm"
+            >
+              <MessageSquare className="h-4 w-4" />
+              Ask The Manager
+            </button>
             {rolloverEligibleCount > 0 && (
               <button
                 type="button"
@@ -342,7 +429,7 @@ export function OverviewView({
               className="mf-btn-secondary inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium sm:text-sm"
             >
               <Plus className="h-4 w-4" />
-              New Task
+              New Match
             </button>
             <button
               type="button"
@@ -350,116 +437,270 @@ export function OverviewView({
               className="mf-btn-primary inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold sm:text-sm"
             >
               <Sparkles className="h-4 w-4" />
-              Analyze Meeting
+              Analyze Huddle
             </button>
           </div>
         </div>
       </section>
 
-      {/* KPI Cards */}
-      <section className="grid grid-cols-2 gap-3.5 lg:grid-cols-4">
-        <button
-          type="button"
-          onClick={() => onNavigate("tasks")}
-          className="mf-card mf-card-hover p-5 text-left"
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-[var(--mf-text-secondary)]">
-              Open Tasks
-            </span>
-            <ListTodo className="h-4 w-4 text-[var(--mf-accent-text)]" />
+      {/* SECTION A: HEAD OF THE TABLE (PILLAR 1 — TRIBAL CHIEF) */}
+      <section className="arena-head-of-table p-5 sm:p-6">
+        <TribalPatternOverlay className="absolute right-0 top-0 h-full w-80 text-amber-400 opacity-50" />
+        <div className="relative">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="inline-flex items-center gap-2">
+              <div className="flex h-8 w-8 items-center justify-center rounded-xl border border-amber-400/40 bg-amber-500/15 text-amber-300">
+                <HeadOfTableEmblem className="h-4 w-4" />
+              </div>
+              <div>
+                <div className="text-[11px] font-bold uppercase tracking-[0.16em] text-amber-300">
+                  Head of the Table
+                </div>
+                <p className="text-[11px] text-[var(--mf-text-muted)]">
+                  Your #1 non-negotiable priority — own it first
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate("tasks")}
+              className="inline-flex items-center gap-1 text-xs font-semibold text-amber-300 hover:underline"
+            >
+              Full Match Card <ArrowRight className="h-3.5 w-3.5" />
+            </button>
           </div>
-          <div className="mt-3 text-3xl font-semibold tracking-tight tabular-nums text-[var(--mf-text)]">
-            {openTasks.length}
-          </div>
-          <p className="mt-1 text-xs text-[var(--mf-text-muted)]">
-            {carriedOverTasks.length > 0
-              ? `${carriedOverTasks.length} carried forward`
-              : "All scheduled cleanly"}
-          </p>
-        </button>
 
-        <button
-          type="button"
-          onClick={() => onNavigate("tasks")}
-          className="mf-card mf-card-hover p-5 text-left"
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-[var(--mf-text-secondary)]">
-              Completed Tasks
-            </span>
-            <CheckCircle2 className="h-4 w-4 text-emerald-400" />
-          </div>
-          <div className="mt-3 text-3xl font-semibold tracking-tight tabular-nums text-[var(--mf-text)]">
-            {completedTasks.length}
-          </div>
-          <p className="mt-1 text-xs text-[var(--mf-text-muted)]">
-            {tasks.length > 0
-              ? `${Math.round((completedTasks.length / tasks.length) * 100)}% completion rate`
-              : "No tasks yet"}
-          </p>
-        </button>
+          {!headOfTableTask ? (
+            <div className="mt-4 flex flex-col items-start justify-between gap-3 rounded-xl border border-dashed border-amber-400/25 bg-black/20 p-4 sm:flex-row sm:items-center">
+              <div className="flex items-center gap-3">
+                <CheckCircle2 className="h-6 w-6 text-emerald-400" />
+                <div>
+                  <p className="text-sm font-semibold text-[var(--mf-text)]">
+                    Table Cleared — Zero Pending Priorities
+                  </p>
+                  <p className="text-xs text-[var(--mf-text-muted)]">
+                    All assigned tasks are completed. Add a new Main Event task or analyze a Team Huddle.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => onNavigate("tasks", { openNewTask: true })}
+                className="mf-btn-primary px-3.5 py-2 text-xs font-semibold"
+              >
+                Schedule Main Event
+              </button>
+            </div>
+          ) : (
+            <div className="mt-4 flex flex-col gap-4 rounded-xl border border-amber-400/25 bg-black/30 p-4 sm:flex-row sm:items-center sm:justify-between">
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span
+                    className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider ${PRIORITY_BADGE[headOfTableTask.priority]}`}
+                  >
+                    {headOfTableTask.priority}
+                  </span>
+                  <span className="rounded-full border border-[var(--mf-border)] bg-[var(--mf-bg-subtle)] px-2.5 py-0.5 text-[10px] font-medium uppercase text-[var(--mf-text-secondary)]">
+                    {headOfTableTask.status.replace("_", " ")}
+                  </span>
+                  {isTaskOverdue(headOfTableTask, today) && (
+                    <span className="inline-flex items-center gap-1 rounded-full border border-red-500/40 bg-red-500/15 px-2.5 py-0.5 text-[10px] font-bold uppercase text-red-300">
+                      <AlertTriangle className="h-3 w-3" /> Overdue
+                    </span>
+                  )}
+                </div>
 
-        <button
-          type="button"
-          onClick={() => onNavigate("meetings")}
-          className="mf-card mf-card-hover p-5 text-left"
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-[var(--mf-text-secondary)]">
-              Meetings This Week
-            </span>
-            <Video className="h-4 w-4 text-sky-400" />
-          </div>
-          <div className="mt-3 text-3xl font-semibold tracking-tight tabular-nums text-[var(--mf-text)]">
-            {meetingsThisWeek.length}
-          </div>
-          <p className="mt-1 text-xs text-[var(--mf-text-muted)]">
-            {meetings.length} total processed
-          </p>
-        </button>
+                <h2 className="mt-2 text-lg font-bold tracking-tight text-[var(--mf-text)]">
+                  {headOfTableTask.title}
+                </h2>
+                {headOfTableTask.description &&
+                  headOfTableTask.description !== headOfTableTask.title && (
+                    <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-[var(--mf-text-secondary)]">
+                      {headOfTableTask.description}
+                    </p>
+                  )}
 
-        <button
-          type="button"
-          onClick={() => onNavigate("tasks")}
-          className="mf-card mf-card-hover p-5 text-left"
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-[var(--mf-text-secondary)]">
-              Overdue Tasks
-            </span>
-            <AlertTriangle
-              className={`h-4 w-4 ${
-                overdueTasks.length > 0 ? "text-rose-400" : "text-emerald-400"
-              }`}
-            />
-          </div>
-          <div
-            className={`mt-3 text-3xl font-semibold tracking-tight tabular-nums ${
-              overdueTasks.length > 0 ? "text-rose-400" : "text-[var(--mf-text)]"
-            }`}
-          >
-            {overdueTasks.length}
-          </div>
-          <p className="mt-1 text-xs text-[var(--mf-text-muted)]">
-            {overdueTasks.length > 0
-              ? "Past explicit deadline"
-              : "No missed deadlines"}
-          </p>
-        </button>
+                <div className="mt-2.5 flex flex-wrap items-center gap-4 text-xs text-[var(--mf-text-muted)]">
+                  <span>Source: {headOfTableTask.sourceMeeting}</span>
+                  <span>
+                    Scheduled:{" "}
+                    <strong className="font-medium text-[var(--mf-text-secondary)] tabular-nums">
+                      {headOfTableTask.scheduledDate}
+                    </strong>
+                  </span>
+                  {headOfTableTask.explicitDeadline && (
+                    <span
+                      className={
+                        isTaskOverdue(headOfTableTask, today)
+                          ? "font-semibold text-red-400"
+                          : "font-semibold text-amber-300"
+                      }
+                    >
+                      Due: {headOfTableTask.explicitDeadline}
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex shrink-0 items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void onToggleTask(headOfTableTask)}
+                  className="mf-btn-primary inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold"
+                >
+                  <CheckCircle2 className="h-4 w-4" />
+                  Claim Victory
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
       </section>
 
-      {/* Main 2-column Intelligence Workspace */}
+      {/* SECTION C: PERFORMANCE SCORECARD (PILLAR 2 — THE CHASE) */}
+      <section className="arena-scorecard-strip p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-4 border-b border-[var(--mf-border)]">
+          <div className="flex items-center gap-2">
+            <Flame className="h-4 w-4 text-emerald-400" />
+            <h2 className="text-sm font-semibold text-[var(--mf-text)]">
+              Performance Scorecard — The Chase
+            </h2>
+          </div>
+          <div className="flex items-center gap-3">
+            {gamification && (
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/12 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-300 tabular-nums">
+                {gamification.weeklyActiveDays}/7 Active Days This Week
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={() => onNavigate("insights")}
+              className="inline-flex items-center gap-1 text-xs font-medium text-[var(--mf-accent-text)] hover:underline"
+            >
+              Season Scorecard <ArrowRight className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+
+        <div className="mt-4 grid grid-cols-2 gap-3.5 lg:grid-cols-5">
+          <button
+            type="button"
+            onClick={() => onNavigate("tasks")}
+            className="mf-card mf-card-hover p-4 text-left"
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-medium text-[var(--mf-text-secondary)]">
+                Victories Completed
+              </span>
+              <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+            </div>
+            <div className="mt-2.5 text-2xl font-bold tracking-tight tabular-nums text-emerald-400">
+              {completedTasks.length}
+            </div>
+            <p className="mt-1 text-[11px] text-[var(--mf-text-muted)]">
+              {onTimeRate}% on-time rate
+            </p>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onNavigate("tasks")}
+            className="mf-card mf-card-hover p-4 text-left"
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-medium text-[var(--mf-text-secondary)]">
+                Active Match Card
+              </span>
+              <ListTodo className="h-4 w-4 text-[var(--mf-accent-text)]" />
+            </div>
+            <div className="mt-2.5 text-2xl font-bold tracking-tight tabular-nums text-[var(--mf-text)]">
+              {openTasks.length}
+            </div>
+            <p className="mt-1 text-[11px] text-[var(--mf-text-muted)]">
+              {carriedOverTasks.length > 0
+                ? `${carriedOverTasks.length} carried forward`
+                : "Clean schedule"}
+            </p>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onNavigate("tasks")}
+            className="mf-card mf-card-hover p-4 text-left"
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-medium text-[var(--mf-text-secondary)]">
+                Overdue
+              </span>
+              <AlertTriangle
+                className={`h-4 w-4 ${
+                  overdueTasks.length > 0 ? "text-red-400" : "text-emerald-400"
+                }`}
+              />
+            </div>
+            <div
+              className={`mt-2.5 text-2xl font-bold tracking-tight tabular-nums ${
+                overdueTasks.length > 0 ? "text-red-400" : "text-[var(--mf-text)]"
+              }`}
+            >
+              {overdueTasks.length}
+            </div>
+            <p className="mt-1 text-[11px] text-[var(--mf-text-muted)]">
+              {overdueTasks.length > 0 ? "Needs ownership" : "Zero missed"}
+            </p>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onNavigate("commitments")}
+            className="mf-card mf-card-hover p-4 text-left"
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-medium text-[var(--mf-text-secondary)]">
+                Contracts Fulfilled
+              </span>
+              <Handshake className="h-4 w-4 text-amber-300" />
+            </div>
+            <div className="mt-2.5 text-2xl font-bold tracking-tight tabular-nums text-[var(--mf-text)]">
+              {fulfilledCommitments.length}
+            </div>
+            <p className="mt-1 text-[11px] text-[var(--mf-text-muted)]">
+              {openCommitments.length} active pending
+            </p>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onNavigate("meetings")}
+            className="mf-card mf-card-hover col-span-2 p-4 text-left lg:col-span-1"
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-medium text-[var(--mf-text-secondary)]">
+                Team Huddles (7d)
+              </span>
+              <Video className="h-4 w-4 text-sky-400" />
+            </div>
+            <div className="mt-2.5 text-2xl font-bold tracking-tight tabular-nums text-[var(--mf-text)]">
+              {meetingsThisWeek.length}
+            </div>
+            <p className="mt-1 text-[11px] text-[var(--mf-text-muted)]">
+              {meetings.length} total logged
+            </p>
+          </button>
+        </div>
+      </section>
+
+      {/* MAIN 2-COLUMN COMMAND GRID */}
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
-        {/* Left Column: Priorities, Deadlines, Recent Meetings */}
+        {/* LEFT COLUMN (7 cols): Section B (Today's Match Plan), Section F (Upcoming Main Events), Recent Huddles */}
         <div className="space-y-6 xl:col-span-7">
-          {/* Today's Priorities */}
+          {/* SECTION B: TODAY'S MATCH PLAN */}
           <section className="mf-card p-5">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <Flame className="h-4 w-4 text-amber-400" />
+                <ListTodo className="h-4 w-4 text-[var(--mf-accent-text)]" />
                 <h2 className="text-sm font-semibold text-[var(--mf-text)]">
-                  Today&apos;s Priorities
+                  Today&apos;s Match Plan
                 </h2>
               </div>
               <button
@@ -467,24 +708,24 @@ export function OverviewView({
                 onClick={() => onNavigate("tasks")}
                 className="inline-flex items-center gap-1 text-xs font-medium text-[var(--mf-accent-text)] hover:underline"
               >
-                All tasks <ArrowRight className="h-3.5 w-3.5" />
+                All matches <ArrowRight className="h-3.5 w-3.5" />
               </button>
             </div>
 
-            {todaysPriorities.length === 0 ? (
-              <div className="mt-4 rounded-xl border border-dashed border-[var(--mf-border-strong)] p-6 text-center">
-                <CheckCircle2 className="mx-auto h-7 w-7 text-emerald-400" />
-                <p className="mt-2 text-sm font-medium text-[var(--mf-text)]">
-                  All caught up
-                </p>
-                <p className="mt-1 text-xs text-[var(--mf-text-muted)]">
-                  No open tasks right now. Create one or analyze a meeting transcript.
+            {matchPlanTasks.length === 0 ? (
+              <div className="mt-4 rounded-xl border border-dashed border-[var(--mf-border-strong)] p-5 text-center">
+                <p className="text-xs text-[var(--mf-text-muted)]">
+                  {headOfTableTask
+                    ? "Your Head of the Table task is your sole open priority right now."
+                    : "No remaining tasks on today's Match Plan."}
                 </p>
               </div>
             ) : (
               <ul className="mt-4 divide-y divide-[var(--mf-border)]">
-                {todaysPriorities.map((task) => {
+                {matchPlanTasks.map((task) => {
                   const overdue = isTaskOverdue(task, today);
+                  const isMainEvent =
+                    task.priority === "urgent" || task.priority === "high";
                   return (
                     <li
                       key={task.id}
@@ -504,6 +745,11 @@ export function OverviewView({
                             <span className="truncate text-sm font-medium text-[var(--mf-text)]">
                               {task.title}
                             </span>
+                            {isMainEvent && (
+                              <span className="rounded-full border border-amber-400/35 bg-amber-500/12 px-2 py-0.5 text-[10px] font-bold uppercase text-amber-300">
+                                Main Event
+                              </span>
+                            )}
                             <span
                               className={`rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase ${PRIORITY_BADGE[task.priority]}`}
                             >
@@ -517,13 +763,10 @@ export function OverviewView({
                           </div>
                           <div className="mt-1 flex flex-wrap items-center gap-3 text-xs text-[var(--mf-text-muted)]">
                             <span>{task.sourceMeeting}</span>
-                            {task.assignedPerson && (
-                              <span>Owner: {task.assignedPerson}</span>
-                            )}
                             {task.explicitDeadline && (
                               <span
                                 className={
-                                  overdue ? "font-medium text-rose-400" : ""
+                                  overdue ? "font-medium text-red-400" : ""
                                 }
                               >
                                 Due {task.explicitDeadline}
@@ -540,13 +783,13 @@ export function OverviewView({
             )}
           </section>
 
-          {/* Upcoming Deadlines */}
+          {/* SECTION F: UPCOMING MAIN EVENTS */}
           <section className="mf-card p-5">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <CalendarClock className="h-4 w-4 text-[var(--mf-accent-text)]" />
+                <CalendarClock className="h-4 w-4 text-amber-300" />
                 <h2 className="text-sm font-semibold text-[var(--mf-text)]">
-                  Upcoming Deadlines
+                  Upcoming Main Events &amp; Deadlines
                 </h2>
               </div>
               <button
@@ -554,13 +797,13 @@ export function OverviewView({
                 onClick={() => onNavigate("calendar")}
                 className="inline-flex items-center gap-1 text-xs font-medium text-[var(--mf-accent-text)] hover:underline"
               >
-                Open calendar <ArrowRight className="h-3.5 w-3.5" />
+                Match Schedule <ArrowRight className="h-3.5 w-3.5" />
               </button>
             </div>
 
             {upcomingDeadlines.length === 0 ? (
               <p className="mt-4 text-xs text-[var(--mf-text-muted)]">
-                No explicit deadlines set on open tasks. MeetFlow never invents deadlines when none are mentioned.
+                No explicit deadlines set on open tasks. MeetFlow strictly preserves only stated deadlines.
               </p>
             ) : (
               <div className="mt-4 space-y-2.5">
@@ -578,16 +821,18 @@ export function OverviewView({
                         </p>
                         <p className="text-xs text-[var(--mf-text-muted)]">
                           {task.sourceMeeting}
-                          {task.assignedPerson ? ` · ${task.assignedPerson}` : ""}
+                          {task.assignedPerson
+                            ? ` · ${task.assignedPerson}`
+                            : ""}
                         </p>
                       </div>
                       <span
                         className={`shrink-0 rounded-lg px-2.5 py-1 text-xs font-semibold tabular-nums ${
                           overdue
-                            ? "bg-rose-500/15 text-rose-300 border border-rose-500/30"
+                            ? "border border-red-500/35 bg-red-500/15 text-red-300"
                             : isToday
-                              ? "bg-amber-500/15 text-amber-300 border border-amber-500/30"
-                              : "bg-[var(--mf-surface-elevated)] text-[var(--mf-text-secondary)] border border-[var(--mf-border)]"
+                              ? "border border-amber-500/35 bg-amber-500/15 text-amber-300"
+                              : "border border-[var(--mf-border)] bg-[var(--mf-surface-elevated)] text-[var(--mf-text-secondary)]"
                         }`}
                       >
                         {task.explicitDeadline}
@@ -599,13 +844,13 @@ export function OverviewView({
             )}
           </section>
 
-          {/* Recent Meeting Activity */}
+          {/* RECENT TEAM HUDDLES */}
           <section className="mf-card p-5">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <Video className="h-4 w-4 text-sky-400" />
                 <h2 className="text-sm font-semibold text-[var(--mf-text)]">
-                  Recent Meeting Activity
+                  Recent Team Huddles
                 </h2>
               </div>
               <button
@@ -613,17 +858,17 @@ export function OverviewView({
                 onClick={() => onNavigate("meetings")}
                 className="inline-flex items-center gap-1 text-xs font-medium text-[var(--mf-accent-text)] hover:underline"
               >
-                All meetings <ArrowRight className="h-3.5 w-3.5" />
+                All huddles <ArrowRight className="h-3.5 w-3.5" />
               </button>
             </div>
 
             {recentMeetings.length === 0 ? (
               <div className="mt-4 rounded-xl border border-dashed border-[var(--mf-border-strong)] p-6 text-center">
                 <p className="text-sm font-medium text-[var(--mf-text)]">
-                  No meetings processed yet
+                  No Team Huddles processed yet
                 </p>
                 <p className="mt-1 text-xs text-[var(--mf-text-muted)]">
-                  Connect Wispr Flow or analyze a transcript to extract structured work.
+                  Connect Wispr Flow or analyze a transcript to extract Captain&apos;s Calls and Action Items.
                 </p>
               </div>
             ) : (
@@ -635,7 +880,7 @@ export function OverviewView({
                     onClick={() =>
                       onNavigate("meetings", { meetingId: meeting.id })
                     }
-                    className="w-full rounded-xl border border-[var(--mf-border)] bg-[var(--mf-bg-subtle)] p-4 text-left transition hover:border-[var(--mf-border-strong)] hover:bg-[var(--mf-surface-hover)]"
+                    className="w-full rounded-xl border border-[var(--mf-border)] bg-[var(--mf-bg-subtle)] p-4 text-left transition hover:border-[var(--mf-accent-border)] hover:bg-[var(--mf-surface-hover)]"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="text-sm font-semibold text-[var(--mf-text)]">
@@ -646,7 +891,8 @@ export function OverviewView({
                           {taskCount} task{taskCount === 1 ? "" : "s"}
                         </span>
                         <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-300">
-                          {meeting.processingStatus ?? "processed"}
+                          {meeting.analysis.decisions.length} call
+                          {meeting.analysis.decisions.length === 1 ? "" : "s"}
                         </span>
                       </div>
                     </div>
@@ -668,54 +914,58 @@ export function OverviewView({
           </section>
         </div>
 
-        {/* Right Column: MeetFlow Intelligence Panel + XP + Arcade Break */}
+        {/* RIGHT COLUMN (5 cols): Section D (Captain's Briefing), Section E (Recent Victories), Entertainment Zone */}
         <div className="space-y-6 xl:col-span-5">
-          {/* MeetFlow Intelligence Panel */}
+          {/* SECTION D: CAPTAIN'S BRIEFING (PILLAR 3 — MS DHONI) */}
           <section className="mf-intelligence-panel p-5">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2.5">
-                <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--mf-accent-soft)] text-[var(--mf-accent-text)] border border-[var(--mf-accent-border)]">
+                <div className="flex h-8 w-8 items-center justify-center rounded-xl border border-[var(--mf-accent-border)] bg-[var(--mf-accent-soft)] text-[var(--mf-accent-text)]">
                   <BrainCircuit className="h-4 w-4" />
                 </div>
                 <div>
                   <h2 className="text-sm font-semibold text-[var(--mf-text)]">
-                    MeetFlow Intelligence
+                    Captain&apos;s Briefing
                   </h2>
                   <p className="text-[11px] text-[var(--mf-text-muted)]">
-                    Grounded in your meetings, tasks &amp; commitments
+                    Calm strategy grounded in live MeetFlow records
                   </p>
                 </div>
               </div>
             </div>
 
-            <div className="mt-5 space-y-4">
+            <div className="mt-5 space-y-3.5">
               {/* Unfinished & Carried-Over */}
-              <div className="rounded-xl border border-[var(--mf-border)] bg-[var(--mf-bg-subtle)]/80 p-3.5">
+              <div className="rounded-xl border border-[var(--mf-border)] bg-[var(--mf-bg-subtle)]/85 p-3.5">
                 <div className="flex items-center gap-2 text-xs font-semibold text-[var(--mf-text)]">
                   <Clock className="h-3.5 w-3.5 text-amber-400" />
                   Unfinished &amp; Carried Over
                 </div>
                 <p className="mt-1.5 text-xs leading-relaxed text-[var(--mf-text-secondary)]">
                   {carriedOverTasks.length > 0
-                    ? `${carriedOverTasks.length} unfinished task${carriedOverTasks.length === 1 ? "" : "s"} have rolled forward from earlier days. Explicit deadlines remain intact.`
-                    : `${openTasks.length} open task${openTasks.length === 1 ? "" : "s"} active with no carry-over backlog.`}
+                    ? `${carriedOverTasks.length} unfinished task${carriedOverTasks.length === 1 ? "" : "s"} rolled forward from earlier days. Explicit deadlines remain untouched.`
+                    : `${openTasks.length} open task${openTasks.length === 1 ? "" : "s"} active with zero carry-over backlog.`}
                 </p>
               </div>
 
-              {/* Commitments Requiring Attention */}
-              <div className="rounded-xl border border-[var(--mf-border)] bg-[var(--mf-bg-subtle)]/80 p-3.5">
+              {/* Player Contracts Needing Attention */}
+              <div className="rounded-xl border border-[var(--mf-border)] bg-[var(--mf-bg-subtle)]/85 p-3.5">
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2 text-xs font-semibold text-[var(--mf-text)]">
                     <Handshake className="h-3.5 w-3.5 text-[var(--mf-accent-text)]" />
-                    Commitments Needing Attention
+                    Player Contracts Pending
                   </div>
-                  <span className="text-[11px] font-semibold tabular-nums text-[var(--mf-text-muted)]">
+                  <button
+                    type="button"
+                    onClick={() => onNavigate("commitments")}
+                    className="text-[11px] font-semibold tabular-nums text-[var(--mf-accent-text)] hover:underline"
+                  >
                     {openCommitments.length} open
-                  </span>
+                  </button>
                 </div>
                 {openCommitments.length === 0 ? (
                   <p className="mt-1.5 text-xs text-[var(--mf-text-muted)]">
-                    No open commitments pending follow-up.
+                    All commitments honored — zero pending follow-ups.
                   </p>
                 ) : (
                   <ul className="mt-2 space-y-1.5">
@@ -736,15 +986,15 @@ export function OverviewView({
                 )}
               </div>
 
-              {/* Potential Blockers */}
-              <div className="rounded-xl border border-[var(--mf-border)] bg-[var(--mf-bg-subtle)]/80 p-3.5">
+              {/* Active Blockers */}
+              <div className="rounded-xl border border-[var(--mf-border)] bg-[var(--mf-bg-subtle)]/85 p-3.5">
                 <div className="flex items-center gap-2 text-xs font-semibold text-[var(--mf-text)]">
-                  <ShieldAlert className="h-3.5 w-3.5 text-rose-400" />
-                  Potential Blockers
+                  <ShieldAlert className="h-3.5 w-3.5 text-red-400" />
+                  Active Blockers
                 </div>
                 {recentBlockers.length === 0 ? (
                   <p className="mt-1.5 text-xs text-[var(--mf-text-muted)]">
-                    No unresolved blockers surfaced in recent meetings.
+                    No unresolved blockers surfaced in recent huddles.
                   </p>
                 ) : (
                   <ul className="mt-2 space-y-1.5">
@@ -765,10 +1015,10 @@ export function OverviewView({
                 )}
               </div>
 
-              {/* Suggested Next Actions */}
+              {/* Strategy Board: Recommended Next Plays */}
               <div>
                 <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--mf-text-muted)]">
-                  Suggested Next Actions
+                  Strategy Board — Next Plays
                 </div>
                 <div className="mt-2 space-y-2">
                   {suggestedActions.map((act, idx) => (
@@ -798,80 +1048,112 @@ export function OverviewView({
             </div>
           </section>
 
-          {/* Optional MeetFlow XP Progress Card */}
-          {gamification && (
-            <section className="mf-card p-5">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <Trophy className="h-4 w-4 text-amber-400" />
-                  <h2 className="text-sm font-semibold text-[var(--mf-text)]">
-                    MeetFlow XP
-                  </h2>
-                </div>
-                <span className="rounded-full bg-[var(--mf-accent-soft)] px-2.5 py-0.5 text-xs font-semibold text-[var(--mf-accent-text)]">
-                  Lv.{gamification.level} · {gamification.levelTitle}
-                </span>
+          {/* SECTION E: RECENT VICTORIES & CHAMPIONSHIPS (PILLAR 4 — THE MAIN EVENT) */}
+          <section className="arena-main-event-card p-5">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Trophy className="h-4 w-4 text-amber-300" />
+                <h2 className="text-sm font-semibold text-[var(--mf-text)]">
+                  Recent Victories
+                </h2>
               </div>
-              <div className="mt-3 flex items-baseline justify-between text-xs">
-                <span className="font-semibold tabular-nums text-[var(--mf-text)]">
-                  {gamification.totalXp} XP
-                </span>
-                <span className="text-[var(--mf-text-muted)] tabular-nums">
-                  {gamification.xpInCurrentLevel} / {gamification.xpForNextLevel} to next level
-                </span>
-              </div>
-              <div className="mt-2 h-2 overflow-hidden rounded-full bg-[var(--mf-bg-subtle)]">
-                <div
-                  className="h-full rounded-full transition-all duration-500"
-                  style={{
-                    width: `${gamification.progressPercent}%`,
-                    background: "var(--mf-accent-gradient)",
-                  }}
-                />
-              </div>
-              <div className="mt-3 flex flex-wrap gap-1.5">
-                {gamification.achievements.map((a) => (
-                  <span
-                    key={a.id}
-                    title={`${a.title}: ${a.description} (${a.progressLabel})`}
-                    className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
-                      a.unlocked
-                        ? "border border-emerald-500/30 bg-emerald-500/15 text-emerald-300"
-                        : "border border-[var(--mf-border)] bg-[var(--mf-bg-subtle)] text-[var(--mf-text-muted)]"
-                    }`}
-                  >
-                    {a.unlocked ? "✓ " : ""}
-                    {a.title}
-                  </span>
-                ))}
-              </div>
-            </section>
-          )}
-
-          {/* Arcade Quick Break Card */}
-          <section className="mf-card flex items-center justify-between gap-4 p-4">
-            <div className="flex items-center gap-3">
-              <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-[var(--mf-accent-border)] bg-[var(--mf-accent-soft)] text-[var(--mf-accent-text)]">
-                <Gamepad2 className="h-5 w-5" />
-              </div>
-              <div>
-                <h3 className="text-sm font-semibold text-[var(--mf-text)]">
-                  Need a quick break?
-                </h3>
-                <p className="text-xs text-[var(--mf-text-muted)]">
-                  {arcadeAllowance?.isExhausted
-                    ? "Arcade break limit reached"
-                    : `${arcadeRemainingMins} min remaining in your 2-hour window`}
-                </p>
-              </div>
+              <button
+                type="button"
+                onClick={() => onNavigate("championships")}
+                className="inline-flex items-center gap-1 text-xs font-medium text-amber-300 hover:underline"
+              >
+                Trophy Room <ArrowRight className="h-3.5 w-3.5" />
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={() => onNavigate("arcade")}
-              className="mf-btn-secondary px-3.5 py-2 text-xs font-semibold"
-            >
-              Open Arcade
-            </button>
+
+            {recentVictories.length === 0 ? (
+              <p className="mt-3 text-xs text-[var(--mf-text-muted)]">
+                Complete tasks on your Match Card to record your first Arena victories.
+              </p>
+            ) : (
+              <ul className="mt-3 space-y-2">
+                {recentVictories.map((t) => (
+                  <li
+                    key={t.id}
+                    className="flex items-center justify-between gap-2 rounded-xl border border-[var(--mf-border)] bg-[var(--mf-bg-subtle)]/80 px-3 py-2 text-xs"
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                      <span className="truncate font-medium text-[var(--mf-text)]">
+                        {t.title}
+                      </span>
+                    </span>
+                    <span className="shrink-0 text-[10px] font-semibold uppercase text-amber-300">
+                      {t.priority}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+
+            {gamification && (
+              <div className="mt-4 border-t border-[var(--mf-border)] pt-3.5">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-semibold text-[var(--mf-text)]">
+                    Level {gamification.level} · {gamification.levelTitle}
+                  </span>
+                  <span className="font-mono text-[11px] text-amber-300 tabular-nums">
+                    {gamification.totalXp} XP · {unlockedChampionships.length}/
+                    {gamification.achievements.length} Titles
+                  </span>
+                </div>
+                <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[var(--mf-bg-subtle)]">
+                  <div
+                    className="h-full rounded-full transition-all duration-500"
+                    style={{
+                      width: `${gamification.progressPercent}%`,
+                      background: "var(--mf-accent-gradient)",
+                    }}
+                  />
+                </div>
+                {unlockedChampionships.length > 0 && (
+                  <div className="mt-2.5 flex flex-wrap gap-1.5">
+                    {unlockedChampionships.slice(0, 3).map((ach) => (
+                      <span
+                        key={ach.id}
+                        className="inline-flex items-center gap-1 rounded-full border border-amber-400/30 bg-amber-500/12 px-2 py-0.5 text-[10px] font-semibold text-amber-200"
+                      >
+                        <Award className="h-3 w-3" />
+                        {ach.title}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </section>
+
+          {/* ENTERTAINMENT ZONE QUICK CARD */}
+          <section className="mf-card p-5">
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-9 w-9 items-center justify-center rounded-xl border border-[var(--mf-border-strong)] bg-[var(--mf-bg-subtle)] text-[var(--mf-accent-text)]">
+                  <Gamepad2 className="h-4 w-4" />
+                </div>
+                <div>
+                  <h2 className="text-sm font-semibold text-[var(--mf-text)]">
+                    Entertainment Zone
+                  </h2>
+                  <p className="text-xs text-[var(--mf-text-muted)]">
+                    {arcadeAllowance?.isExhausted
+                      ? "Break allowance cooling down"
+                      : `${arcadeRemainingMins} min break allowance available`}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => onNavigate("arcade")}
+                className="mf-btn-secondary px-3 py-1.5 text-xs font-semibold"
+              >
+                Enter Zone
+              </button>
+            </div>
           </section>
         </div>
       </div>

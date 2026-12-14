@@ -25,9 +25,11 @@ export async function GET(request: Request) {
   return NextResponse.json(
     {
       online: true,
-      assistantName: "MeetFlow AI",
+      assistantName: "The Manager — MeetFlow AI",
       userIdentity: settings.userIdentity,
       timezone: settings.timezone,
+      arenaMode: settings.arenaMode ?? "champions_arena",
+      aiPersonality: settings.aiPersonality ?? "the_manager",
       quota,
     },
     { status: 200, headers: buildAssistantCorsHeaders(request) }

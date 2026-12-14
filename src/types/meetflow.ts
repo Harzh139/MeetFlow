@@ -204,6 +204,16 @@ export interface NotificationPreferences {
 
 export type ThemePreference = "dark" | "light";
 export type AccentPreference = "violet" | "indigo" | "cyan" | "emerald";
+export type ArenaMode =
+  | "champions_arena"
+  | "tribal_chief"
+  | "the_chase"
+  | "captains_room";
+export type ManagerPersonality =
+  | "tribal_chief"
+  | "the_chase"
+  | "the_captain"
+  | "the_manager";
 export type ArcadeGameId =
   | "snake"
   | "2048"
@@ -258,6 +268,8 @@ export interface UserSettings {
   fallbackModel: string;
   theme?: ThemePreference;
   accentColor?: AccentPreference;
+  arenaMode?: ArenaMode;
+  aiPersonality?: ManagerPersonality;
   gamificationEnabled?: boolean;
   notifications: NotificationPreferences;
   updatedAt: string;

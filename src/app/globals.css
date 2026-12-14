@@ -1,100 +1,161 @@
 @import "tailwindcss";
 
 /* ============================================================================
- * MeetFlow Design System Tokens — Dark-First Linear/Notion-Inspired Aesthetic
+ * MEETFLOW: THE CHAMPIONS' ARENA — Master Design System
+ * Plan like a captain. Execute like a champion.
  * ============================================================================ */
 
 :root,
 [data-theme="dark"] {
-  --mf-bg: #09090d;
-  --mf-bg-subtle: #0e0e14;
-  --mf-surface: #12121a;
-  --mf-surface-elevated: #171722;
-  --mf-surface-hover: #1d1d2b;
+  --mf-bg: #07070b;
+  --mf-bg-subtle: #0d0d13;
+  --mf-surface: #111118;
+  --mf-surface-elevated: #171720;
+  --mf-surface-hover: #1d1d29;
   --mf-border: rgba(255, 255, 255, 0.08);
-  --mf-border-strong: rgba(255, 255, 255, 0.14);
-  --mf-text: #f4f4f8;
-  --mf-text-secondary: #a1a1b5;
-  --mf-text-muted: #6e6e85;
-  --mf-shadow-card: 0 1px 2px rgba(0, 0, 0, 0.4), 0 8px 24px -12px rgba(0, 0, 0, 0.5);
-  --mf-shadow-glow: 0 0 0 1px rgba(139, 92, 246, 0.25), 0 12px 32px -8px rgba(124, 58, 237, 0.22);
-  --mf-ring: rgba(139, 92, 246, 0.45);
+  --mf-border-strong: rgba(255, 255, 255, 0.15);
+  --mf-text: #f5f5f7;
+  --mf-text-secondary: #a5a5b8;
+  --mf-text-muted: #6f6f84;
+  --mf-shadow-card: 0 2px 4px rgba(0, 0, 0, 0.45), 0 12px 28px -12px rgba(0, 0, 0, 0.65);
   --mf-radius-card: 16px;
   --mf-radius-control: 10px;
-  --mf-scrollbar: rgba(255, 255, 255, 0.14);
-  --mf-scrollbar-hover: rgba(255, 255, 255, 0.24);
+  --mf-scrollbar: rgba(255, 255, 255, 0.15);
+  --mf-scrollbar-hover: rgba(255, 255, 255, 0.28);
+
+  /* Semantic Champions' Arena Pillar Tokens */
+  --arena-gold: #d4af37;
+  --arena-gold-bright: #f3cf65;
+  --arena-gold-soft: rgba(212, 175, 55, 0.14);
+  --arena-gold-border: rgba(212, 175, 55, 0.36);
+
+  --arena-crimson: #dc2626;
+  --arena-crimson-deep: #7f1d1d;
+  --arena-crimson-soft: rgba(220, 38, 38, 0.14);
+  --arena-crimson-border: rgba(220, 38, 38, 0.36);
+
+  --arena-green: #22c55e;
+  --arena-green-deep: #15803d;
+  --arena-green-soft: rgba(34, 197, 94, 0.14);
+  --arena-green-border: rgba(34, 197, 94, 0.34);
+
+  --arena-captain-gold: #c8a962;
+  --arena-captain-forest: #2d6a4f;
+
   color-scheme: dark;
 }
 
+/* ============================================================================
+ * FOUR EXPERIENCE MODES
+ * ============================================================================ */
+
+/* 1. Champions' Arena (Default — Balanced Gold, Stadium Green & Restrained Crimson) */
+:root,
+[data-arena-mode="champions_arena"] {
+  --mf-accent: #d4af37;
+  --mf-accent-strong: #b8921f;
+  --mf-accent-soft: rgba(212, 175, 55, 0.13);
+  --mf-accent-border: rgba(212, 175, 55, 0.35);
+  --mf-accent-text: #f3cf65;
+  --mf-accent-gradient: linear-gradient(135deg, #c9a227 0%, #16a34a 100%);
+  --mf-accent-secondary: #22c55e;
+  --mf-shadow-glow: 0 0 0 1px rgba(212, 175, 55, 0.28), 0 14px 36px -10px rgba(212, 175, 55, 0.22);
+  --mf-ring: rgba(212, 175, 55, 0.45);
+  --mf-hero-glow: radial-gradient(90% 100% at 100% 0%, rgba(212, 175, 55, 0.14) 0%, rgba(34, 197, 94, 0.08) 45%, transparent 72%);
+  --mf-spotlight-border: rgba(212, 175, 55, 0.42);
+  --mf-spotlight-bg: linear-gradient(135deg, rgba(212, 175, 55, 0.11) 0%, rgba(17, 17, 24, 0.96) 55%, rgba(220, 38, 38, 0.08) 100%);
+}
+
+/* 2. Tribal Chief Mode (Obsidian Black, Dark Crimson & Metallic Championship Gold) */
+[data-arena-mode="tribal_chief"] {
+  --mf-bg: #050406;
+  --mf-bg-subtle: #0b090d;
+  --mf-surface: #110d12;
+  --mf-surface-elevated: #181219;
+  --mf-surface-hover: #211822;
+  --mf-accent: #dc2626;
+  --mf-accent-strong: #991b1b;
+  --mf-accent-soft: rgba(220, 38, 38, 0.15);
+  --mf-accent-border: rgba(212, 175, 55, 0.42);
+  --mf-accent-text: #f3cf65;
+  --mf-accent-gradient: linear-gradient(135deg, #991b1b 0%, #d4af37 100%);
+  --mf-accent-secondary: #d4af37;
+  --mf-shadow-glow: 0 0 0 1px rgba(212, 175, 55, 0.34), 0 16px 40px -10px rgba(153, 27, 27, 0.35);
+  --mf-ring: rgba(220, 38, 38, 0.5);
+  --mf-hero-glow: radial-gradient(95% 110% at 100% 0%, rgba(185, 28, 28, 0.24) 0%, rgba(212, 175, 55, 0.1) 48%, transparent 75%);
+  --mf-spotlight-border: rgba(212, 175, 55, 0.52);
+  --mf-spotlight-bg: linear-gradient(135deg, rgba(153, 27, 27, 0.22) 0%, rgba(14, 10, 14, 0.98) 55%, rgba(212, 175, 55, 0.14) 100%);
+}
+
+/* 3. The Chase Mode (Deep Charcoal, Stadium Green & Crisp Performance White) */
+[data-arena-mode="the_chase"] {
+  --mf-bg: #060a08;
+  --mf-bg-subtle: #0b120e;
+  --mf-surface: #101914;
+  --mf-surface-elevated: #15221b;
+  --mf-surface-hover: #1b2b22;
+  --mf-accent: #22c55e;
+  --mf-accent-strong: #15803d;
+  --mf-accent-soft: rgba(34, 197, 94, 0.15);
+  --mf-accent-border: rgba(34, 197, 94, 0.38);
+  --mf-accent-text: #4ade80;
+  --mf-accent-gradient: linear-gradient(135deg, #15803d 0%, #22c55e 100%);
+  --mf-accent-secondary: #f8fafc;
+  --mf-shadow-glow: 0 0 0 1px rgba(34, 197, 94, 0.32), 0 14px 36px -10px rgba(22, 163, 74, 0.25);
+  --mf-ring: rgba(34, 197, 94, 0.45);
+  --mf-hero-glow: radial-gradient(90% 100% at 100% 0%, rgba(34, 197, 94, 0.18) 0%, rgba(16, 185, 129, 0.08) 50%, transparent 74%);
+  --mf-spotlight-border: rgba(34, 197, 94, 0.45);
+  --mf-spotlight-bg: linear-gradient(135deg, rgba(21, 128, 61, 0.18) 0%, rgba(14, 22, 18, 0.96) 60%, rgba(212, 175, 55, 0.08) 100%);
+}
+
+/* 4. Captain's Room Mode (Calm Deep Charcoal, Muted Gold & Subtle Forest Green) */
+[data-arena-mode="captains_room"] {
+  --mf-bg: #090b0e;
+  --mf-bg-subtle: #0f1217;
+  --mf-surface: #14181f;
+  --mf-surface-elevated: #1a1f28;
+  --mf-surface-hover: #212733;
+  --mf-accent: #c8a962;
+  --mf-accent-strong: #a88a45;
+  --mf-accent-soft: rgba(200, 169, 98, 0.14);
+  --mf-accent-border: rgba(200, 169, 98, 0.34);
+  --mf-accent-text: #e2c987;
+  --mf-accent-gradient: linear-gradient(135deg, #9b7e3c 0%, #2d6a4f 100%);
+  --mf-accent-secondary: #34d399;
+  --mf-shadow-glow: 0 0 0 1px rgba(200, 169, 98, 0.26), 0 12px 32px -10px rgba(45, 106, 79, 0.2);
+  --mf-ring: rgba(200, 169, 98, 0.4);
+  --mf-hero-glow: radial-gradient(90% 100% at 100% 0%, rgba(200, 169, 98, 0.13) 0%, rgba(45, 106, 79, 0.1) 50%, transparent 75%);
+  --mf-spotlight-border: rgba(200, 169, 98, 0.4);
+  --mf-spotlight-bg: linear-gradient(135deg, rgba(200, 169, 98, 0.1) 0%, rgba(20, 24, 31, 0.98) 60%, rgba(45, 106, 79, 0.1) 100%);
+}
+
+/* Light Mode Compatibility (Preserved cleanly if user switches Color Mode) */
 [data-theme="light"] {
-  --mf-bg: #f6f7fb;
-  --mf-bg-subtle: #eef0f6;
+  --mf-bg: #f5f6f8;
+  --mf-bg-subtle: #eceef2;
   --mf-surface: #ffffff;
   --mf-surface-elevated: #ffffff;
-  --mf-surface-hover: #f3f4f9;
-  --mf-border: rgba(15, 23, 42, 0.09);
-  --mf-border-strong: rgba(15, 23, 42, 0.16);
+  --mf-surface-hover: #f3f4f7;
+  --mf-border: rgba(15, 23, 42, 0.1);
+  --mf-border-strong: rgba(15, 23, 42, 0.18);
   --mf-text: #0f172a;
   --mf-text-secondary: #475569;
   --mf-text-muted: #64748b;
-  --mf-shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04), 0 8px 24px -12px rgba(15, 23, 42, 0.08);
-  --mf-shadow-glow: 0 0 0 1px rgba(124, 58, 237, 0.22), 0 12px 28px -10px rgba(124, 58, 237, 0.16);
-  --mf-ring: rgba(124, 58, 237, 0.35);
+  --mf-shadow-card: 0 1px 3px rgba(15, 23, 42, 0.06), 0 8px 24px -12px rgba(15, 23, 42, 0.1);
   --mf-scrollbar: rgba(15, 23, 42, 0.16);
   --mf-scrollbar-hover: rgba(15, 23, 42, 0.28);
+  --mf-accent-text: #8a6a10;
+  --mf-spotlight-bg: linear-gradient(135deg, rgba(212, 175, 55, 0.14) 0%, #ffffff 65%, rgba(34, 197, 94, 0.08) 100%);
   color-scheme: light;
 }
-
-/* Accent Themes */
-:root,
-[data-accent="violet"] {
-  --mf-accent: #8b5cf6;
-  --mf-accent-strong: #7c3aed;
-  --mf-accent-soft: rgba(139, 92, 246, 0.14);
-  --mf-accent-border: rgba(139, 92, 246, 0.32);
-  --mf-accent-text: #c4b5fd;
-  --mf-accent-gradient: linear-gradient(135deg, #7c3aed 0%, #6366f1 100%);
+[data-theme="light"][data-arena-mode="tribal_chief"] {
+  --mf-accent-text: #991b1b;
 }
-
-[data-accent="indigo"] {
-  --mf-accent: #6366f1;
-  --mf-accent-strong: #4f46e5;
-  --mf-accent-soft: rgba(99, 102, 241, 0.14);
-  --mf-accent-border: rgba(99, 102, 241, 0.32);
-  --mf-accent-text: #a5b4fc;
-  --mf-accent-gradient: linear-gradient(135deg, #4f46e5 0%, #3b82f6 100%);
+[data-theme="light"][data-arena-mode="the_chase"] {
+  --mf-accent-text: #15803d;
 }
-
-[data-accent="cyan"] {
-  --mf-accent: #06b6d4;
-  --mf-accent-strong: #0891b2;
-  --mf-accent-soft: rgba(6, 182, 212, 0.14);
-  --mf-accent-border: rgba(6, 182, 212, 0.32);
-  --mf-accent-text: #67e8f9;
-  --mf-accent-gradient: linear-gradient(135deg, #0891b2 0%, #6366f1 100%);
-}
-
-[data-accent="emerald"] {
-  --mf-accent: #10b981;
-  --mf-accent-strong: #059669;
-  --mf-accent-soft: rgba(16, 185, 129, 0.14);
-  --mf-accent-border: rgba(16, 185, 129, 0.32);
-  --mf-accent-text: #6ee7b7;
-  --mf-accent-gradient: linear-gradient(135deg, #059669 0%, #0d9488 100%);
-}
-
-[data-theme="light"] [data-accent="violet"],
-[data-theme="light"]:root {
-  --mf-accent-text: #6d28d9;
-}
-[data-theme="light"][data-accent="indigo"] {
-  --mf-accent-text: #4338ca;
-}
-[data-theme="light"][data-accent="cyan"] {
-  --mf-accent-text: #0e7490;
-}
-[data-theme="light"][data-accent="emerald"] {
-  --mf-accent-text: #047857;
+[data-theme="light"][data-arena-mode="captains_room"] {
+  --mf-accent-text: #7c6222;
 }
 
 * {
@@ -109,34 +170,57 @@ body {
     "Helvetica Neue", Arial, sans-serif;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+  transition: background-color 240ms ease, color 240ms ease;
 }
 
-/* Reusable semantic surfaces & controls */
+/* ============================================================================
+ * Reusable Champions' Arena Surfaces & Controls
+ * ============================================================================ */
+
 .mf-card {
   background-color: var(--mf-surface);
   border: 1px solid var(--mf-border);
   border-radius: var(--mf-radius-card);
   box-shadow: var(--mf-shadow-card);
+  transition: background-color 200ms ease, border-color 200ms ease;
 }
 
 .mf-card-hover {
-  transition: border-color 160ms ease, background-color 160ms ease, transform 160ms ease;
+  transition: border-color 180ms ease, background-color 180ms ease, transform 180ms ease, box-shadow 180ms ease;
 }
 .mf-card-hover:hover {
   border-color: var(--mf-border-strong);
   background-color: var(--mf-surface-elevated);
+  transform: translateY(-1px);
 }
 
 .mf-intelligence-panel {
-  background: radial-gradient(
-      120% 100% at 0% 0%,
-      var(--mf-accent-soft) 0%,
-      transparent 58%
-    ),
-    var(--mf-surface);
+  background: var(--mf-hero-glow), var(--mf-surface);
   border: 1px solid var(--mf-accent-border);
   border-radius: var(--mf-radius-card);
   box-shadow: var(--mf-shadow-glow);
+}
+
+.arena-head-of-table {
+  background: var(--mf-spotlight-bg);
+  border: 1px solid var(--mf-spotlight-border);
+  border-radius: var(--mf-radius-card);
+  box-shadow: var(--mf-shadow-glow);
+  position: relative;
+  overflow: hidden;
+}
+
+.arena-main-event-card {
+  background: linear-gradient(135deg, rgba(220, 38, 38, 0.08) 0%, var(--mf-surface) 55%, rgba(212, 175, 55, 0.06) 100%);
+  border: 1px solid rgba(212, 175, 55, 0.28);
+  border-radius: var(--mf-radius-card);
+  box-shadow: var(--mf-shadow-card);
+}
+
+.arena-scorecard-strip {
+  background: linear-gradient(180deg, rgba(34, 197, 94, 0.07) 0%, var(--mf-surface) 100%);
+  border: 1px solid var(--mf-border);
+  border-radius: var(--mf-radius-card);
 }
 
 .mf-input {
@@ -159,13 +243,14 @@ body {
   background: var(--mf-accent-gradient);
   color: #ffffff;
   border-radius: var(--mf-radius-control);
-  transition: filter 150ms ease, transform 120ms ease, opacity 150ms ease;
+  transition: filter 150ms ease, transform 120ms ease, opacity 150ms ease, box-shadow 160ms ease;
+  box-shadow: 0 4px 14px -4px rgba(0, 0, 0, 0.45);
 }
 .mf-btn-primary:hover:not(:disabled) {
   filter: brightness(1.08);
 }
 .mf-btn-primary:active:not(:disabled) {
-  transform: scale(0.99);
+  transform: scale(0.985);
 }
 
 .mf-btn-secondary {
@@ -177,11 +262,55 @@ body {
 }
 .mf-btn-secondary:hover:not(:disabled) {
   background-color: var(--mf-surface-hover);
+  border-color: var(--mf-accent-border);
 }
 
-/* Tabular numbers for KPIs, scores, and countdowns */
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+/* Micro-interactions: Victory Pulse & Championship Reveal */
+@keyframes victoryPulse {
+  0% {
+    box-shadow: 0 0 0 0 rgba(212, 175, 55, 0.45);
+  }
+  70% {
+    box-shadow: 0 0 0 12px rgba(212, 175, 55, 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(212, 175, 55, 0);
+  }
+}
+
+@keyframes championshipReveal {
+  0% {
+    opacity: 0;
+    transform: translateY(8px) scale(0.98);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.arena-victory-pulse {
+  animation: victoryPulse 900ms ease-out 1;
+}
+
+.arena-reveal {
+  animation: championshipReveal 280ms ease-out both;
+}
+
+/* Respect Reduced Motion Preferences */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }
 
 /* Custom subtle scrollbars */

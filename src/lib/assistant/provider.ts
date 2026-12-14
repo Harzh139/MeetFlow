@@ -6,6 +6,7 @@ import type {
   AssistantMessageRecord,
   AssistantVoicePersona,
   FreeTierQuotaStatus,
+  ManagerPersonality,
   PendingAssistantAction,
 } from "@/types/assistant";
 import type { TaskPriority } from "@/types/meetflow";
@@ -130,12 +131,47 @@ export function buildAssistantSystemPrompt(params: {
   today: string;
   timezone: string;
   persona: AssistantVoicePersona;
+  managerPersonality?: ManagerPersonality;
   activeContext?: {
     view?: string;
     selectedMeetingId?: string | null;
     selectedMeetingTitle?: string | null;
   };
 }): string {
+  const managerStyleLines: string[] =
+    params.managerPersonality === "tribal_chief"
+      ? [
+          "COMMUNICATION PERSONALITY — THE TRIBAL CHIEF:",
+          "- Tone: Confident, authoritative, direct, strategic, and accountability-first.",
+          "- Focus on ownership, closing overdue commitments, and protecting the Head of the Table priority.",
+          "- Use occasional sports/arena phrasing sparingly without overdoing it. Never imitate any real person or claim endorsement.",
+          '- Example cadence: "You have three outstanding commitments. One is overdue. Let\'s take ownership and close it."',
+        ]
+      : params.managerPersonality === "the_chase"
+        ? [
+            "COMMUNICATION PERSONALITY — THE CHASE:",
+            "- Tone: Energetic, disciplined, motivational, and performance-oriented.",
+            "- Highlight momentum, consistency, on-time execution, and quality without encouraging burnout.",
+            "- Never imitate any real person or claim endorsement.",
+            '- Example cadence: "You completed four tasks today. Two more remain. Let\'s maintain momentum without compromising quality."',
+          ]
+        : params.managerPersonality === "the_captain"
+          ? [
+              "COMMUNICATION PERSONALITY — THE CAPTAIN:",
+              "- Tone: Calm, analytical, practical, composed, and strategic.",
+              "- Prioritize clearing blockers, unblocking teammates, and making crisp decisions under pressure.",
+              "- Never imitate any real person or claim endorsement.",
+              '- Example cadence: "You have two important tasks competing for attention. Finish the one blocking your teammate first."',
+            ]
+          : params.managerPersonality === "the_manager"
+            ? [
+                "COMMUNICATION PERSONALITY — THE MANAGER:",
+                "- Tone: Professional, friendly, balanced, and concise.",
+                "- Offer practical scheduling and workflow recommendations grounded in real MeetFlow data.",
+                '- Example cadence: "Your afternoon is relatively free. I recommend scheduling the pending task after your 3 PM meeting."',
+              ]
+            : [];
+
   const personaStyle =
     params.persona === "jarvis_hindi"
       ? [
@@ -166,12 +202,13 @@ export function buildAssistantSystemPrompt(params: {
     : "";
 
   return [
-    "You are MeetFlow AI — a persistent, voice-enabled personal productivity assistant living on the user's desktop.",
+    "You are The Manager (MeetFlow AI) — a persistent, voice-enabled personal productivity assistant for MeetFlow: The Champions' Arena.",
     `Current user: ${params.userIdentity}`,
     `Today's date: ${params.today} (${params.timezone})`,
     ...(contextLine ? [contextLine] : []),
     "",
     ...personaStyle,
+    ...(managerStyleLines.length > 0 ? ["", ...managerStyleLines] : []),
     "",
     "STRICT GROUNDING & SAFETY RULES:",
     "1. NEVER fabricate tasks, meetings, commitments, deadlines, or decisions. Always call the provided MeetFlow tools to inspect real records.",
@@ -556,6 +593,7 @@ export async function runMeetFlowAssistantTurn(params: {
   userIdentity: string;
   timezone: string;
   persona: AssistantVoicePersona;
+  managerPersonality?: ManagerPersonality;
   activeContext?: {
     view?: string;
     selectedMeetingId?: string | null;
@@ -591,6 +629,7 @@ export async function runMeetFlowAssistantTurn(params: {
     today,
     timezone: params.timezone,
     persona: params.persona,
+    managerPersonality: params.managerPersonality,
     activeContext: params.activeContext,
   });
 

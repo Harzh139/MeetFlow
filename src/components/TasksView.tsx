@@ -9,10 +9,12 @@ import {
   Circle,
   Clock,
   Edit3,
+  Flame,
   Plus,
   RefreshCw,
   Search,
   Trash2,
+  Trophy,
   User,
   Video,
   X,
@@ -21,6 +23,7 @@ import type { TaskPriority, TaskRecord, TaskStatus } from "@/types/meetflow";
 import { isEligibleForRollover, isTaskOverdue } from "@/lib/rollover";
 import { TaskEditModal } from "@/components/TaskEditModal";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
+import { HeadOfTableEmblem } from "@/components/arena/ArenaGraphics";
 
 type TaskFilter = "all" | "today" | "upcoming" | "overdue" | "completed";
 
@@ -48,17 +51,24 @@ interface TasksViewProps {
   onOpenMeeting: (meetingId: string) => void;
 }
 
+const PRIORITY_WEIGHT: Record<TaskPriority, number> = {
+  urgent: 4,
+  high: 3,
+  medium: 2,
+  low: 1,
+};
+
 const PRIORITY_STYLE: Record<TaskPriority, string> = {
-  urgent: "bg-rose-500/15 text-rose-300 border border-rose-500/30",
-  high: "bg-amber-500/15 text-amber-300 border border-amber-500/30",
-  medium: "bg-sky-500/15 text-sky-300 border border-sky-500/30",
+  urgent: "bg-red-500/15 text-red-300 border border-red-500/35",
+  high: "bg-amber-500/15 text-amber-300 border border-amber-500/35",
+  medium: "bg-emerald-500/12 text-emerald-300 border border-emerald-500/30",
   low: "bg-zinc-500/15 text-zinc-300 border border-zinc-500/30",
 };
 
 const STATUS_LABEL: Record<TaskStatus, string> = {
-  pending: "Pending",
+  pending: "Upcoming",
   in_progress: "In Progress",
-  completed: "Completed",
+  completed: "Victory",
   deferred: "Deferred",
 };
 
@@ -76,11 +86,14 @@ export function TasksView({
   onOpenMeeting,
 }: TasksViewProps) {
   const [filter, setFilter] = useState<TaskFilter>("all");
-  const [priorityFilter, setPriorityFilter] = useState<TaskPriority | "all">("all");
+  const [priorityFilter, setPriorityFilter] = useState<TaskPriority | "all">(
+    "all"
+  );
   const [search, setSearch] = useState("");
   const [editingTask, setEditingTask] = useState<TaskRecord | null>(null);
   const [deletingTask, setDeletingTask] = useState<TaskRecord | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [victoryBanner, setVictoryBanner] = useState<string | null>(null);
 
   const [showNewModal, setShowNewModal] = useState(Boolean(initialOpenNewTask));
   const [newTitle, setNewTitle] = useState("");
@@ -98,6 +111,27 @@ export function TasksView({
       onConsumeInitialNewTask?.();
     }
   }, [initialOpenNewTask, onConsumeInitialNewTask]);
+
+  // Identify Head of the Table (#1 open priority task)
+  const headOfTableId = useMemo(() => {
+    const open = tasks.filter((t) => t.status !== "completed");
+    if (open.length === 0) return null;
+    const sorted = [...open].sort((a, b) => {
+      const aOv = isTaskOverdue(a, today) ? 1 : 0;
+      const bOv = isTaskOverdue(b, today) ? 1 : 0;
+      if (aOv !== bOv) return bOv - aOv;
+      if (PRIORITY_WEIGHT[a.priority] !== PRIORITY_WEIGHT[b.priority]) {
+        return PRIORITY_WEIGHT[b.priority] - PRIORITY_WEIGHT[a.priority];
+      }
+      if (a.explicitDeadline && b.explicitDeadline) {
+        return a.explicitDeadline.localeCompare(b.explicitDeadline);
+      }
+      if (a.explicitDeadline) return -1;
+      if (b.explicitDeadline) return 1;
+      return a.scheduledDate.localeCompare(b.scheduledDate);
+    });
+    return sorted[0].id;
+  }, [tasks, today]);
 
   const counts = useMemo(() => {
     const active = tasks.filter((t) => t.status !== "completed");
@@ -120,35 +154,64 @@ export function TasksView({
 
   const filteredTasks = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return tasks.filter((t) => {
-      if (filter === "today") {
-        if (t.status === "completed") return false;
-        if (t.scheduledDate !== today && t.explicitDeadline !== today)
+    return tasks
+      .filter((t) => {
+        if (filter === "today") {
+          if (t.status === "completed") return false;
+          if (t.scheduledDate !== today && t.explicitDeadline !== today)
+            return false;
+        } else if (filter === "upcoming") {
+          if (t.status === "completed") return false;
+          const isUp =
+            t.scheduledDate > today ||
+            (t.explicitDeadline !== null && t.explicitDeadline > today);
+          if (!isUp) return false;
+        } else if (filter === "overdue") {
+          if (!isTaskOverdue(t, today)) return false;
+        } else if (filter === "completed") {
+          if (t.status !== "completed") return false;
+        }
+
+        if (priorityFilter !== "all" && t.priority !== priorityFilter) {
           return false;
-      } else if (filter === "upcoming") {
-        if (t.status === "completed") return false;
-        const isUp =
-          t.scheduledDate > today ||
-          (t.explicitDeadline !== null && t.explicitDeadline > today);
-        if (!isUp) return false;
-      } else if (filter === "overdue") {
-        if (!isTaskOverdue(t, today)) return false;
-      } else if (filter === "completed") {
-        if (t.status !== "completed") return false;
-      }
+        }
 
-      if (priorityFilter !== "all" && t.priority !== priorityFilter) {
-        return false;
-      }
+        if (q) {
+          const hay =
+            `${t.title} ${t.description} ${t.assignedPerson ?? ""} ${t.sourceMeeting} ${t.notes ?? ""}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
 
-      if (q) {
-        const hay = `${t.title} ${t.description} ${t.assignedPerson ?? ""} ${t.sourceMeeting} ${t.notes ?? ""}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
+        return true;
+      })
+      .sort((a, b) => {
+        if (a.id === headOfTableId) return -1;
+        if (b.id === headOfTableId) return 1;
+        if (a.status === "completed" && b.status !== "completed") return 1;
+        if (b.status === "completed" && a.status !== "completed") return -1;
+        return PRIORITY_WEIGHT[b.priority] - PRIORITY_WEIGHT[a.priority];
+      });
+  }, [tasks, filter, priorityFilter, search, today, headOfTableId]);
 
-      return true;
+  async function handleToggleComplete(task: TaskRecord) {
+    const completing = task.status !== "completed";
+    await onUpdateTask(task.id, {
+      status: completing ? "completed" : "pending",
     });
-  }, [tasks, filter, priorityFilter, search, today]);
+    if (
+      completing &&
+      (task.id === headOfTableId ||
+        task.priority === "urgent" ||
+        task.priority === "high")
+    ) {
+      setVictoryBanner(
+        task.id === headOfTableId
+          ? `Head of the Table Victory — "${task.title}" closed!`
+          : `Main Event Victory — "${task.title}" completed!`
+      );
+      window.setTimeout(() => setVictoryBanner(null), 4500);
+    }
+  }
 
   async function handleCreateSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -189,25 +252,49 @@ export function TasksView({
   }
 
   const filterTabs: Array<{ id: TaskFilter; label: string; count: number }> = [
-    { id: "all", label: "All Tasks", count: counts.all },
+    { id: "all", label: "Full Card", count: counts.all },
     { id: "today", label: "Today", count: counts.today },
     { id: "upcoming", label: "Upcoming", count: counts.upcoming },
     { id: "overdue", label: "Overdue", count: counts.overdue },
-    { id: "completed", label: "Completed", count: counts.completed },
+    { id: "completed", label: "Victories", count: counts.completed },
   ];
 
   return (
     <div className="space-y-6">
+      {/* Victory Celebration Banner (Main Event / Head of the Table) */}
+      {victoryBanner && (
+        <div
+          role="status"
+          className="arena-head-of-table arena-victory-pulse arena-reveal flex items-center justify-between gap-3 px-4 py-3"
+        >
+          <div className="flex items-center gap-2.5 text-xs font-semibold text-amber-200 sm:text-sm">
+            <Trophy className="h-4 w-4 text-amber-300 shrink-0" />
+            <span>{victoryBanner}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setVictoryBanner(null)}
+            className="rounded p-1 text-amber-300/80 hover:bg-white/10"
+            aria-label="Dismiss victory banner"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
       {/* Header */}
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-[var(--mf-text)]">
-            My Tasks
+          <div className="text-[11px] font-bold uppercase tracking-[0.16em] text-[var(--mf-accent-text)]">
+            Match Card · Priority Execution
+          </div>
+          <h1 className="mt-1 text-2xl font-bold tracking-tight text-[var(--mf-text)]">
+            Match Card
           </h1>
           <p className="mt-1 text-sm text-[var(--mf-text-secondary)]">
             Explicit deadlines (<code className="text-xs">due_date</code>) and
-            work plans (<code className="text-xs">scheduled_date</code>) stay
-            strictly separated.
+            scheduled work dates (<code className="text-xs">scheduled_date</code>)
+            stay strictly separated.
           </p>
         </div>
 
@@ -221,7 +308,8 @@ export function TasksView({
             <RefreshCw
               className={`h-4 w-4 ${rollingOver ? "animate-spin" : ""}`}
             />
-            Carry Over{counts.rolloverEligible > 0 ? ` (${counts.rolloverEligible})` : ""}
+            Carry Over
+            {counts.rolloverEligible > 0 ? ` (${counts.rolloverEligible})` : ""}
           </button>
           <button
             type="button"
@@ -247,16 +335,18 @@ export function TasksView({
                   onClick={() => setFilter(tab.id)}
                   className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
                     active
-                      ? "bg-[var(--mf-accent-soft)] text-[var(--mf-accent-text)] border border-[var(--mf-accent-border)]"
-                      : "text-[var(--mf-text-secondary)] hover:bg-[var(--mf-surface-hover)] hover:text-[var(--mf-text)] border border-transparent"
+                      ? "border border-[var(--mf-accent-border)] bg-[var(--mf-accent-soft)] text-[var(--mf-accent-text)]"
+                      : "border border-transparent text-[var(--mf-text-secondary)] hover:bg-[var(--mf-surface-hover)] hover:text-[var(--mf-text)]"
                   }`}
                 >
                   {tab.label}
                   <span
                     className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold tabular-nums ${
                       tab.id === "overdue" && tab.count > 0
-                        ? "bg-rose-500/20 text-rose-300"
-                        : "bg-[var(--mf-bg-subtle)] text-[var(--mf-text-muted)]"
+                        ? "bg-red-500/20 text-red-300"
+                        : tab.id === "completed" && tab.count > 0
+                          ? "bg-emerald-500/20 text-emerald-300"
+                          : "bg-[var(--mf-bg-subtle)] text-[var(--mf-text-muted)]"
                     }`}
                   >
                     {tab.count}
@@ -273,7 +363,7 @@ export function TasksView({
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search tasks, owners, meetings..."
+                placeholder="Search tasks, owners, huddles..."
                 className="mf-input w-full py-1.5 pl-8 pr-3 text-xs"
               />
             </div>
@@ -303,30 +393,44 @@ export function TasksView({
             No tasks match this view
           </h3>
           <p className="mt-1 text-xs text-[var(--mf-text-muted)]">
-            Try switching filters, clearing search, or creating a new task.
+            Try switching filters, clearing search, or adding a new task to the Match Card.
           </p>
         </div>
       ) : (
-        <div className="space-y-2.5">
+        <div className="space-y-3">
           {filteredTasks.map((task) => {
             const overdue = isTaskOverdue(task, today);
             const completed = task.status === "completed";
+            const isHead = task.id === headOfTableId && !completed;
+            const isMainEvent =
+              !isHead &&
+              !completed &&
+              (task.priority === "urgent" || task.priority === "high");
+
+            const cardClass = isHead
+              ? "arena-head-of-table p-4 sm:p-5"
+              : isMainEvent
+                ? "arena-main-event-card mf-card-hover p-4"
+                : overdue
+                  ? "mf-card mf-card-hover border-red-500/40 p-4"
+                  : completed
+                    ? "mf-card border-emerald-500/20 p-4 opacity-80"
+                    : "mf-card mf-card-hover p-4";
+
+            const progressPercent =
+              task.status === "completed"
+                ? 100
+                : task.status === "in_progress"
+                  ? 55
+                  : 10;
+
             return (
-              <div
-                key={task.id}
-                className={`mf-card mf-card-hover p-4 ${
-                  overdue ? "border-rose-500/35" : ""
-                } ${completed ? "opacity-75" : ""}`}
-              >
+              <div key={task.id} className={cardClass}>
                 <div className="flex items-start justify-between gap-3">
                   <div className="flex items-start gap-3 min-w-0 flex-1">
                     <button
                       type="button"
-                      onClick={() =>
-                        void onUpdateTask(task.id, {
-                          status: completed ? "pending" : "completed",
-                        })
-                      }
+                      onClick={() => void handleToggleComplete(task)}
                       className={`mt-0.5 shrink-0 transition ${
                         completed
                           ? "text-emerald-400 hover:text-[var(--mf-text-muted)]"
@@ -346,16 +450,39 @@ export function TasksView({
                     </button>
 
                     <div className="min-w-0 flex-1">
+                      {/* Tier Label */}
                       <div className="flex flex-wrap items-center gap-2">
+                        {isHead && (
+                          <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/45 bg-amber-500/20 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-amber-200">
+                            <HeadOfTableEmblem className="h-3 w-3" />
+                            Head of the Table
+                          </span>
+                        )}
+                        {isMainEvent && (
+                          <span className="inline-flex items-center gap-1 rounded-full border border-red-500/35 bg-red-500/15 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-amber-200">
+                            <Flame className="h-3 w-3 text-red-400" />
+                            Main Event
+                          </span>
+                        )}
+                        {completed && (
+                          <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-emerald-300">
+                            <Trophy className="h-3 w-3" />
+                            Victory
+                          </span>
+                        )}
+
                         <h3
                           className={`text-sm font-semibold ${
                             completed
                               ? "line-through text-[var(--mf-text-muted)]"
-                              : "text-[var(--mf-text)]"
+                              : isHead
+                                ? "text-base text-[var(--mf-text)]"
+                                : "text-[var(--mf-text)]"
                           }`}
                         >
                           {task.title}
                         </h3>
+
                         <span
                           className={`rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase ${PRIORITY_STYLE[task.priority]}`}
                         >
@@ -366,7 +493,7 @@ export function TasksView({
                         </span>
                         {task.carryForwardCount > 0 && !completed && (
                           <span className="rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[10px] font-medium text-amber-300">
-                            Carried over ×{task.carryForwardCount}
+                            Carried ×{task.carryForwardCount}
                           </span>
                         )}
                         {!task.confirmed && (
@@ -383,7 +510,7 @@ export function TasksView({
                       </div>
 
                       {task.description && task.description !== task.title && (
-                        <p className="mt-1 text-xs leading-relaxed text-[var(--mf-text-secondary)]">
+                        <p className="mt-1.5 text-xs leading-relaxed text-[var(--mf-text-secondary)]">
                           {task.description}
                         </p>
                       )}
@@ -400,7 +527,7 @@ export function TasksView({
                         {task.explicitDeadline ? (
                           <span
                             className={`inline-flex items-center gap-1 ${
-                              overdue ? "font-semibold text-rose-400" : ""
+                              overdue ? "font-semibold text-red-400" : ""
                             }`}
                           >
                             {overdue ? (
@@ -440,11 +567,45 @@ export function TasksView({
                           <span>{task.sourceMeeting}</span>
                         )}
                       </div>
+
+                      {/* Subtle Execution Progress Bar */}
+                      <div className="mt-2.5 flex items-center gap-2">
+                        <div className="h-1 w-28 overflow-hidden rounded-full bg-[var(--mf-bg-subtle)]">
+                          <div
+                            className={`h-full rounded-full transition-all duration-300 ${
+                              completed
+                                ? "bg-emerald-400"
+                                : overdue
+                                  ? "bg-red-500"
+                                  : "bg-[var(--mf-accent)]"
+                            }`}
+                            style={{ width: `${progressPercent}%` }}
+                          />
+                        </div>
+                        <span className="text-[10px] text-[var(--mf-text-muted)] tabular-nums">
+                          {progressPercent}%
+                        </span>
+                      </div>
                     </div>
                   </div>
 
                   {/* Quick Inline Actions */}
                   <div className="flex shrink-0 items-center gap-1.5">
+                    <select
+                      value={task.status}
+                      onChange={(e) =>
+                        void onUpdateTask(task.id, {
+                          status: e.target.value as TaskStatus,
+                        })
+                      }
+                      aria-label={`Change status for ${task.title}`}
+                      className="mf-input hidden px-2 py-1 text-[11px] md:block"
+                    >
+                      <option value="pending">Upcoming</option>
+                      <option value="in_progress">In Progress</option>
+                      <option value="completed">Victory</option>
+                      <option value="deferred">Deferred</option>
+                    </select>
                     <select
                       value={task.priority}
                       onChange={(e) =>
@@ -471,7 +632,7 @@ export function TasksView({
                     <button
                       type="button"
                       onClick={() => setDeletingTask(task)}
-                      className="rounded-lg p-1.5 text-[var(--mf-text-muted)] transition hover:bg-rose-500/15 hover:text-rose-400"
+                      className="rounded-lg p-1.5 text-[var(--mf-text-muted)] transition hover:bg-red-500/15 hover:text-red-400"
                       aria-label={`Delete "${task.title}"`}
                     >
                       <Trash2 className="h-4 w-4" />
@@ -487,7 +648,7 @@ export function TasksView({
       {/* Create Task Modal */}
       {showNewModal && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
           role="dialog"
           aria-modal="true"
           aria-label="Create new task"
@@ -495,7 +656,7 @@ export function TasksView({
           <div className="mf-card w-full max-w-lg p-6">
             <div className="flex items-center justify-between border-b border-[var(--mf-border)] pb-3.5">
               <h2 className="text-base font-semibold text-[var(--mf-text)]">
-                Create Task
+                Add to Match Card
               </h2>
               <button
                 type="button"
@@ -517,7 +678,7 @@ export function TasksView({
                   required
                   value={newTitle}
                   onChange={(e) => setNewTitle(e.target.value)}
-                  placeholder="e.g. Send Q3 roadmap follow-up to design team"
+                  placeholder="e.g. Ship Q4 launch checklist to engineering"
                   className="mf-input mt-1.5 w-full px-3 py-2 text-sm"
                 />
               </div>
@@ -530,7 +691,7 @@ export function TasksView({
                   rows={2}
                   value={newDescription}
                   onChange={(e) => setNewDescription(e.target.value)}
-                  placeholder="Context or acceptance criteria..."
+                  placeholder="Context or finish-line criteria..."
                   className="mf-input mt-1.5 w-full px-3 py-2 text-sm"
                 />
               </div>
@@ -547,8 +708,8 @@ export function TasksView({
                     }
                     className="mf-input mt-1.5 w-full px-3 py-2 text-sm"
                   >
-                    <option value="urgent">Urgent</option>
-                    <option value="high">High</option>
+                    <option value="urgent">Urgent (Main Event)</option>
+                    <option value="high">High (Main Event)</option>
                     <option value="medium">Medium</option>
                     <option value="low">Low</option>
                   </select>
@@ -600,7 +761,7 @@ export function TasksView({
                   type="text"
                   value={newNotes}
                   onChange={(e) => setNewNotes(e.target.value)}
-                  placeholder="Optional notes"
+                  placeholder="Optional tactical notes"
                   className="mf-input mt-1.5 w-full px-3 py-2 text-sm"
                 />
               </div>
@@ -618,7 +779,7 @@ export function TasksView({
                   disabled={creating}
                   className="mf-btn-primary px-4 py-2 text-sm font-semibold disabled:opacity-50"
                 >
-                  {creating ? "Creating..." : "Create Task"}
+                  {creating ? "Creating..." : "Add to Match Card"}
                 </button>
               </div>
             </form>

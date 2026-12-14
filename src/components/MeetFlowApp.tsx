@@ -2,17 +2,19 @@
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  BarChart3,
   CalendarDays,
   CheckCircle2,
   CheckSquare,
   Gamepad2,
+  Handshake,
   LayoutDashboard,
   Loader2,
   Menu,
   PanelLeftClose,
   PanelLeftOpen,
   Settings,
-  Sparkles,
+  Trophy,
   Video,
   X,
 } from "lucide-react";
@@ -20,6 +22,7 @@ import type {
   ArcadeAllowanceStatus,
   CommitmentRecord,
   CommitmentStatus,
+  ManagerPersonality,
   MeetingRecord,
   SystemStatus,
   TaskPriority,
@@ -29,19 +32,25 @@ import type {
 import { OverviewView } from "@/components/OverviewView";
 import { TasksView } from "@/components/TasksView";
 import { MeetingsHubView } from "@/components/MeetingsHubView";
+import { CommitmentsView } from "@/components/CommitmentsView";
 import { CalendarView } from "@/components/CalendarView";
 import { InsightsView } from "@/components/InsightsView";
+import { ChampionshipsView } from "@/components/ChampionshipsView";
 import { ArcadeView } from "@/components/arcade/ArcadeView";
 import { SettingsView } from "@/components/SettingsView";
 import { MeetFlowAssistantPanel } from "@/components/assistant/MeetFlowAssistantPanel";
+import { ArenaCrestIcon } from "@/components/arena/ArenaGraphics";
+import { getArenaModeConfig } from "@/lib/arena-theme";
 import { isMyTask } from "@/lib/ownership";
 
 type ActiveNav =
   | "overview"
   | "tasks"
   | "meetings"
+  | "commitments"
   | "calendar"
   | "insights"
+  | "championships"
   | "arcade"
   | "settings";
 
@@ -64,6 +73,8 @@ const DEFAULT_SETTINGS: UserSettings = {
   fallbackModel: "gemini-3.7-flash",
   theme: "dark",
   accentColor: "violet",
+  arenaMode: "champions_arena",
+  aiPersonality: "the_manager",
   gamificationEnabled: true,
   notifications: {
     overdueAlerts: true,
@@ -108,7 +119,7 @@ export function MeetFlowApp() {
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const [assistantOpen, setAssistantOpen] = useState(false);
 
-  // Sync theme & accent CSS tokens to <html>
+  // Sync theme & Champions' Arena Experience Mode CSS tokens to <html>
   useEffect(() => {
     if (typeof document === "undefined") return;
     document.documentElement.setAttribute(
@@ -116,10 +127,10 @@ export function MeetFlowApp() {
       settings.theme ?? "dark"
     );
     document.documentElement.setAttribute(
-      "data-accent",
-      settings.accentColor ?? "violet"
+      "data-arena-mode",
+      settings.arenaMode ?? "champions_arena"
     );
-  }, [settings.theme, settings.accentColor]);
+  }, [settings.theme, settings.arenaMode]);
 
   const showToast = useCallback(
     (text: string, tone: ToastMessage["tone"] = "success") => {
@@ -208,8 +219,11 @@ export function MeetFlowApp() {
         setActiveNav("tasks");
       else if (tabParam === "meetings" || tabParam === "history")
         setActiveNav("meetings");
+      else if (tabParam === "commitments") setActiveNav("commitments");
       else if (tabParam === "calendar") setActiveNav("calendar");
       else if (tabParam === "insights") setActiveNav("insights");
+      else if (tabParam === "championships" || tabParam === "achievements")
+        setActiveNav("championships");
       else if (tabParam === "arcade") setActiveNav("arcade");
 
       if (params.get("wispr_connected") === "1") {
@@ -492,6 +506,11 @@ export function MeetFlowApp() {
   );
 
   const openTasksCount = myTasks.filter((t) => t.status !== "completed").length;
+  const openCommitmentsCount = commitments.filter(
+    (c) => c.status === "open" || c.status === "at_risk"
+  ).length;
+  const activeArenaMode = settings.arenaMode ?? "champions_arena";
+  const activeArenaConfig = getArenaModeConfig(activeArenaMode);
 
   const navItems: Array<{
     id: ActiveNav;
@@ -499,24 +518,31 @@ export function MeetFlowApp() {
     icon: React.ComponentType<{ className?: string }>;
     badge?: string | number;
   }> = [
-    { id: "overview", label: "Overview", icon: LayoutDashboard },
+    { id: "overview", label: "Champions' Arena", icon: LayoutDashboard },
     {
       id: "tasks",
-      label: "My Tasks",
+      label: "Match Card",
       icon: CheckSquare,
       badge: openTasksCount > 0 ? openTasksCount : undefined,
     },
     {
       id: "meetings",
-      label: "Meetings",
+      label: "Team Huddle",
       icon: Video,
       badge: meetings.length > 0 ? meetings.length : undefined,
     },
-    { id: "calendar", label: "Calendar", icon: CalendarDays },
-    { id: "insights", label: "AI Insights", icon: Sparkles },
+    {
+      id: "commitments",
+      label: "Player Contracts",
+      icon: Handshake,
+      badge: openCommitmentsCount > 0 ? openCommitmentsCount : undefined,
+    },
+    { id: "calendar", label: "Match Schedule", icon: CalendarDays },
+    { id: "insights", label: "Performance Centre", icon: BarChart3 },
+    { id: "championships", label: "Championships", icon: Trophy },
     {
       id: "arcade",
-      label: "Arcade",
+      label: "Entertainment Zone",
       icon: Gamepad2,
       badge: arcadeAllowance
         ? arcadeAllowance.isExhausted
@@ -524,7 +550,7 @@ export function MeetFlowApp() {
           : `${Math.ceil(arcadeAllowance.remainingSeconds / 60)}m`
         : undefined,
     },
-    { id: "settings", label: "Settings", icon: Settings },
+    { id: "settings", label: "Control Room", icon: Settings },
   ];
 
   const initials = (settings.userIdentity || "U")
@@ -548,9 +574,9 @@ export function MeetFlowApp() {
             className="flex h-8 w-8 items-center justify-center rounded-xl text-white"
             style={{ background: "var(--mf-accent-gradient)" }}
           >
-            <Sparkles className="h-4 w-4" />
+            <ArenaCrestIcon className="h-4 w-4" />
           </div>
-          <span className="text-sm font-semibold tracking-tight">MeetFlow</span>
+          <span className="text-sm font-bold tracking-tight">MeetFlow Arena</span>
         </div>
         <button
           type="button"
@@ -588,15 +614,15 @@ export function MeetFlowApp() {
                 className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-white shadow-sm"
                 style={{ background: "var(--mf-accent-gradient)" }}
               >
-                <Sparkles className="h-4 w-4" />
+                <ArenaCrestIcon className="h-5 w-5" />
               </div>
               {!sidebarCollapsed && (
                 <div className="min-w-0">
-                  <div className="truncate text-sm font-semibold tracking-tight text-[var(--mf-text)]">
+                  <div className="truncate text-sm font-bold tracking-tight text-[var(--mf-text)]">
                     MeetFlow
                   </div>
-                  <div className="truncate text-[11px] text-[var(--mf-text-muted)]">
-                    AI Productivity OS
+                  <div className="truncate text-[10px] font-semibold uppercase tracking-wider text-[var(--mf-accent-text)]">
+                    Champions&apos; Arena
                   </div>
                 </div>
               )}
@@ -729,7 +755,7 @@ export function MeetFlowApp() {
                     {settings.userIdentity}
                   </div>
                   <div className="truncate text-[10px] text-[var(--mf-text-muted)]">
-                    MeetFlow {APP_VERSION}
+                    {activeArenaConfig.shortName} · {APP_VERSION}
                   </div>
                 </div>
               )}
@@ -757,10 +783,12 @@ export function MeetFlowApp() {
                   commitments={commitments}
                   today={systemStatus.today}
                   userIdentity={settings.userIdentity}
+                  arenaMode={activeArenaMode}
                   gamificationEnabled={settings.gamificationEnabled ?? true}
                   arcadeAllowance={arcadeAllowance}
                   rollingOver={rollingOver}
                   onRunRollover={() => handleRunRollover()}
+                  onOpenAssistant={() => setAssistantOpen(true)}
                   onToggleTask={(task) =>
                     handleUpdateTask(task.id, {
                       status:
@@ -822,9 +850,26 @@ export function MeetFlowApp() {
                 />
               )}
 
+              {activeNav === "commitments" && (
+                <CommitmentsView
+                  commitments={commitments}
+                  today={systemStatus.today}
+                  userIdentity={settings.userIdentity}
+                  onCreateCommitment={handleCreateCommitment}
+                  onUpdateCommitment={handleUpdateCommitment}
+                  onDeleteCommitment={handleDeleteCommitment}
+                  onOpenMeeting={(meetingId) => {
+                    setSelectedMeetingId(meetingId);
+                    setInitialMeetingsSubTab("history");
+                    setActiveNav("meetings");
+                  }}
+                />
+              )}
+
               {activeNav === "calendar" && (
                 <CalendarView
                   tasks={myTasks}
+                  meetings={meetings}
                   today={systemStatus.today}
                   onRescheduleTask={(taskId, newScheduledDate) =>
                     handleUpdateTask(taskId, {
@@ -837,6 +882,11 @@ export function MeetFlowApp() {
                         task.status === "completed" ? "pending" : "completed",
                     })
                   }
+                  onOpenMeeting={(meetingId) => {
+                    setSelectedMeetingId(meetingId);
+                    setInitialMeetingsSubTab("history");
+                    setActiveNav("meetings");
+                  }}
                 />
               )}
 
@@ -858,6 +908,15 @@ export function MeetFlowApp() {
                 />
               )}
 
+              {activeNav === "championships" && (
+                <ChampionshipsView
+                  tasks={myTasks}
+                  meetings={meetings}
+                  commitments={commitments}
+                  today={systemStatus.today}
+                />
+              )}
+
               {activeNav === "arcade" && (
                 <ArcadeView onAllowanceChange={setArcadeAllowance} />
               )}
@@ -876,10 +935,15 @@ export function MeetFlowApp() {
         </div>
       </main>
 
-      {/* MeetFlow AI Persistent Floating Companion (follows across every screen) */}
+      {/* The Manager — Persistent Floating Companion (follows across every screen) */}
       <MeetFlowAssistantPanel
         open={assistantOpen}
         onOpenChange={setAssistantOpen}
+        arenaMode={activeArenaMode}
+        managerPersonality={settings.aiPersonality ?? "the_manager"}
+        onPersonalityChange={(p: ManagerPersonality) => {
+          void handleSaveSettings({ aiPersonality: p });
+        }}
         activeContext={{
           view: activeNav,
           selectedMeetingId,

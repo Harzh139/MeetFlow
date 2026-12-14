@@ -77,6 +77,8 @@ export function createDefaultSettings(): UserSettings {
     fallbackModel: getConfiguredFallbackModel() ?? "",
     theme: "dark",
     accentColor: "violet",
+    arenaMode: "champions_arena",
+    aiPersonality: "the_manager",
     gamificationEnabled: true,
     notifications: {
       overdueAlerts: true,
@@ -1294,6 +1296,20 @@ export async function getUserSettings(): Promise<UserSettings> {
         data.accent_color === "emerald"
           ? data.accent_color
           : defaults.accentColor,
+      arenaMode:
+        data.arena_mode === "champions_arena" ||
+        data.arena_mode === "tribal_chief" ||
+        data.arena_mode === "the_chase" ||
+        data.arena_mode === "captains_room"
+          ? data.arena_mode
+          : defaults.arenaMode,
+      aiPersonality:
+        data.ai_personality === "tribal_chief" ||
+        data.ai_personality === "the_chase" ||
+        data.ai_personality === "the_captain" ||
+        data.ai_personality === "the_manager"
+          ? data.ai_personality
+          : defaults.aiPersonality,
       gamificationEnabled:
         typeof data.gamification_enabled === "boolean"
           ? data.gamification_enabled
@@ -1307,7 +1323,12 @@ export async function getUserSettings(): Promise<UserSettings> {
   }
 
   const db = await readLocalDb();
-  return db.userSettings;
+  return {
+    ...defaults,
+    ...db.userSettings,
+    arenaMode: db.userSettings.arenaMode ?? defaults.arenaMode,
+    aiPersonality: db.userSettings.aiPersonality ?? defaults.aiPersonality,
+  };
 }
 
 export async function updateUserSettings(
@@ -1341,6 +1362,14 @@ export async function updateUserSettings(
       notifications: updated.notifications,
       updated_at: updated.updatedAt,
     };
+    const arenaPayload = {
+      ...basePayload,
+      theme: updated.theme ?? "dark",
+      accent_color: updated.accentColor ?? "violet",
+      arena_mode: updated.arenaMode ?? "champions_arena",
+      ai_personality: updated.aiPersonality ?? "the_manager",
+      gamification_enabled: updated.gamificationEnabled ?? true,
+    };
     const extendedPayload = {
       ...basePayload,
       theme: updated.theme ?? "dark",
@@ -1349,16 +1378,21 @@ export async function updateUserSettings(
     };
     const { error } = await supabase
       .from("user_settings")
-      .upsert(extendedPayload);
+      .upsert(arenaPayload);
     if (error) {
-      // Fallback if migration 002 has not been applied yet
-      const { error: fallbackErr } = await supabase
+      // Fallback if migration 004 or 002 has not been applied yet
+      const { error: extErr } = await supabase
         .from("user_settings")
-        .upsert(basePayload);
-      if (fallbackErr) {
-        throw new Error(
-          `Supabase updateUserSettings failed: ${fallbackErr.message}`
-        );
+        .upsert(extendedPayload);
+      if (extErr) {
+        const { error: fallbackErr } = await supabase
+          .from("user_settings")
+          .upsert(basePayload);
+        if (fallbackErr) {
+          throw new Error(
+            `Supabase updateUserSettings failed: ${fallbackErr.message}`
+          );
+        }
       }
     }
     return updated;

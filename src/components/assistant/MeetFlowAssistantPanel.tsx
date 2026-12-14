@@ -20,7 +20,13 @@ import type {
   AssistantMessageRecord,
   AssistantVoicePersona,
   FreeTierQuotaStatus,
+  ManagerPersonality,
 } from "@/types/assistant";
+import type { ArenaMode } from "@/types/meetflow";
+import {
+  getArenaModeConfig,
+  MANAGER_PERSONALITIES,
+} from "@/lib/arena-theme";
 import {
   cancelJarvisSpeech,
   createSpeechRecognition,
@@ -31,6 +37,9 @@ import {
 interface MeetFlowAssistantPanelProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  arenaMode?: ArenaMode;
+  managerPersonality?: ManagerPersonality;
+  onPersonalityChange?: (personality: ManagerPersonality) => void;
   activeContext: {
     view: string;
     selectedMeetingId?: string | null;
@@ -52,9 +61,13 @@ const STATE_LABEL: Record<AssistantConversationState, string> = {
 export function MeetFlowAssistantPanel({
   open,
   onOpenChange,
+  arenaMode = "champions_arena",
+  managerPersonality = "the_manager",
+  onPersonalityChange,
   activeContext,
   onDataMutated,
 }: MeetFlowAssistantPanelProps) {
+  const modeConfig = getArenaModeConfig(arenaMode);
   const [messages, setMessages] = useState<AssistantMessageRecord[]>([]);
   const [quota, setQuota] = useState<FreeTierQuotaStatus | null>(null);
   const [convState, setConvState] =
@@ -217,6 +230,7 @@ export function MeetFlowAssistantPanel({
             source: "web",
             mode,
             persona,
+            managerPersonality,
             activeContext,
           }),
         });
@@ -263,7 +277,7 @@ export function MeetFlowAssistantPanel({
         setVoiceError("Could not reach MeetFlow backend. Check connection.");
       }
     },
-    [persona, muted, activeContext]
+    [persona, managerPersonality, muted, activeContext]
   );
 
   const startListening = useCallback(() => {
@@ -419,23 +433,25 @@ export function MeetFlowAssistantPanel({
             ? {
                 left: `${orbPos.x}px`,
                 top: `${orbPos.y}px`,
-                background: "var(--mf-accent-gradient)",
+                background: modeConfig.orbGradient,
+                boxShadow: `0 0 28px ${modeConfig.orbGlow}, 0 8px 20px rgba(0,0,0,0.55)`,
               }
             : {
                 right: "20px",
                 bottom: "20px",
-                background: "var(--mf-accent-gradient)",
+                background: modeConfig.orbGradient,
+                boxShadow: `0 0 28px ${modeConfig.orbGlow}, 0 8px 20px rgba(0,0,0,0.55)`,
               }
         }
-        className={`fixed z-50 flex h-14 w-14 cursor-grab items-center justify-center rounded-full text-white shadow-[0_0_28px_rgba(139,92,246,0.65)] transition-transform hover:scale-105 active:cursor-grabbing ${
+        className={`fixed z-50 flex h-14 w-14 cursor-grab items-center justify-center rounded-full text-white transition-transform hover:scale-105 active:cursor-grabbing ${
           convState === "speaking"
             ? "ring-4 ring-emerald-400/50 animate-pulse"
             : convState === "listening"
-              ? "ring-4 ring-rose-400/60 animate-pulse"
+              ? "ring-4 ring-red-400/60 animate-pulse"
               : ""
         }`}
-        aria-label="Open MeetFlow AI Companion"
-        title="Click to open MeetFlow AI · Drag anywhere on screen"
+        aria-label="Open The Manager AI Companion"
+        title="Click to open The Manager · Drag anywhere on screen"
       >
         <Sparkles className="h-6 w-6" />
       </button>
@@ -451,12 +467,18 @@ export function MeetFlowAssistantPanel({
       {/* Header */}
       <div className="flex items-center justify-between border-b border-[var(--mf-border)] bg-[var(--mf-bg-subtle)] px-4 py-3">
         <div className="flex items-center gap-2.5">
-          <div className="relative flex h-8 w-8 items-center justify-center rounded-full bg-gradient-to-br from-violet-500 to-indigo-600 text-white shadow-[0_0_16px_rgba(139,92,246,0.6)]">
+          <div
+            className="relative flex h-8 w-8 items-center justify-center rounded-full text-white"
+            style={{
+              background: modeConfig.orbGradient,
+              boxShadow: `0 0 16px ${modeConfig.orbGlow}`,
+            }}
+          >
             <Sparkles className="h-4 w-4" />
             <span
               className={`absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 border-[var(--mf-bg-subtle)] ${
                 convState === "disconnected"
-                  ? "bg-rose-500"
+                  ? "bg-red-500"
                   : convState === "quota_exhausted"
                     ? "bg-amber-400"
                     : "bg-emerald-400"
@@ -465,31 +487,29 @@ export function MeetFlowAssistantPanel({
           </div>
           <div>
             <div className="text-sm font-semibold text-[var(--mf-text)]">
-              MeetFlow AI
+              The Manager
             </div>
             <div className="text-[10px] text-[var(--mf-text-muted)]">
-              Following: <span className="capitalize text-[var(--mf-accent-text)]">{activeContext.view}</span>
-              {activeContext.selectedMeetingTitle
-                ? ` · ${activeContext.selectedMeetingTitle.slice(0, 18)}`
-                : quota
-                  ? ` · ${quota.activeModel}`
-                  : ""}
+              {modeConfig.shortName}
+              {quota ? ` · ${quota.activeModel}` : ""}
             </div>
           </div>
         </div>
 
         <div className="flex items-center gap-1">
           <select
-            value={persona}
+            value={managerPersonality}
             onChange={(e) =>
-              setPersona(e.target.value as AssistantVoicePersona)
+              onPersonalityChange?.(e.target.value as ManagerPersonality)
             }
-            aria-label="Voice style"
+            aria-label="AI Manager personality"
             className="mf-input px-2 py-1 text-[10px]"
           >
-            <option value="jarvis_hinglish">JARVIS Hinglish</option>
-            <option value="jarvis_hindi">JARVIS Hindi</option>
-            <option value="jarvis_english">JARVIS English</option>
+            {MANAGER_PERSONALITIES.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
           </select>
           <button
             type="button"
@@ -537,19 +557,27 @@ export function MeetFlowAssistantPanel({
       </div>
 
       {/* Central Animated Orb & Voice Controls */}
-      <div className="flex flex-col items-center border-b border-[var(--mf-border)] bg-gradient-to-b from-violet-950/25 to-transparent px-4 py-4">
+      <div className="flex flex-col items-center border-b border-[var(--mf-border)] px-4 py-4" style={{ background: "var(--mf-hero-glow)" }}>
         <button
           type="button"
           onClick={startListening}
           disabled={convState === "quota_exhausted"}
+          style={
+            convState === "idle"
+              ? {
+                  background: modeConfig.orbGradient,
+                  boxShadow: `0 0 24px ${modeConfig.orbGlow}`,
+                }
+              : undefined
+          }
           className={`relative flex h-16 w-16 items-center justify-center rounded-full transition-all duration-300 ${
             convState === "listening"
-              ? "scale-110 bg-gradient-to-br from-rose-500 to-violet-600 shadow-[0_0_32px_rgba(244,63,94,0.65)]"
+              ? "scale-110 bg-gradient-to-br from-red-500 to-amber-500 shadow-[0_0_32px_rgba(220,38,38,0.65)]"
               : convState === "speaking"
-                ? "scale-105 bg-gradient-to-br from-emerald-400 to-indigo-600 shadow-[0_0_28px_rgba(52,211,153,0.6)]"
+                ? "scale-105 bg-gradient-to-br from-emerald-400 to-amber-500 shadow-[0_0_28px_rgba(52,211,153,0.6)]"
                 : convState === "processing"
-                  ? "animate-pulse bg-gradient-to-br from-indigo-500 to-violet-600 shadow-[0_0_24px_rgba(99,102,241,0.6)]"
-                  : "bg-gradient-to-br from-violet-600 to-indigo-600 shadow-[0_0_22px_rgba(139,92,246,0.5)] hover:scale-105"
+                  ? "animate-pulse bg-gradient-to-br from-amber-500 to-emerald-600 shadow-[0_0_24px_rgba(212,175,55,0.55)]"
+                  : "hover:scale-105"
           }`}
           aria-label={
             convState === "listening" ? "Stop listening" : "Start voice command"

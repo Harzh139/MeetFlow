@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-arena-mode="champions_arena">
   <head>
     <meta charset="UTF-8" />
     <meta
@@ -27,11 +27,17 @@
         <div class="brand">
           <div class="brand-dot" id="conn-dot"></div>
           <div>
-            <div class="brand-title">MeetFlow AI</div>
-            <div class="brand-sub" id="quota-label">Free Tier · Connecting...</div>
+            <div class="brand-title">The Manager</div>
+            <div class="brand-sub" id="quota-label">Champions' Arena · Connecting...</div>
           </div>
         </div>
         <div class="header-actions">
+          <select id="personality-select" class="mini-select" title="AI Manager Personality">
+            <option value="the_manager">The Manager</option>
+            <option value="tribal_chief">Tribal Chief</option>
+            <option value="the_chase">The Chase</option>
+            <option value="the_captain">The Captain</option>
+          </select>
           <select id="persona-select" class="mini-select" title="Voice persona">
             <option value="jarvis_hinglish">JARVIS Hinglish</option>
             <option value="jarvis_hindi">JARVIS Hindi</option>
@@ -80,7 +86,7 @@
           id="chat-input"
           type="text"
           class="chat-input"
-          placeholder="Ask MeetFlow AI (JARVIS)..."
+          placeholder="Ask The Manager..."
           autocomplete="off"
         />
         <button type="submit" id="btn-send" class="btn-send" aria-label="Send">➤</button>

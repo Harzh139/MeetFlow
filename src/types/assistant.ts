@@ -1,5 +1,6 @@
-import type { TaskPriority, TaskStatus } from "@/types/meetflow";
+import type { ManagerPersonality, TaskPriority, TaskStatus } from "@/types/meetflow";
 
+export type { ManagerPersonality };
 export type AssistantVoicePersona = "jarvis_hinglish" | "jarvis_hindi" | "jarvis_english";
 
 export type AssistantConversationState =

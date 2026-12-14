@@ -26,6 +26,9 @@ const ChatRequestSchema = z.object({
     .enum(["jarvis_hinglish", "jarvis_hindi", "jarvis_english"])
     .optional()
     .default("jarvis_hinglish"),
+  managerPersonality: z
+    .enum(["tribal_chief", "the_chase", "the_captain", "the_manager"])
+    .optional(),
   activeContext: z
     .object({
       view: z.string().max(40).optional(),
@@ -55,6 +58,8 @@ export async function GET(request: Request) {
       {
         messages,
         userIdentity: settings.userIdentity,
+        arenaMode: settings.arenaMode ?? "champions_arena",
+        aiPersonality: settings.aiPersonality ?? "the_manager",
         quota: getFreeTierQuotaStatus(),
       },
       { status: 200, headers: buildAssistantCorsHeaders(request) }
@@ -101,6 +106,10 @@ export async function POST(request: Request) {
       userIdentity: settings.userIdentity,
       timezone: settings.timezone,
       persona: parsed.data.persona,
+      managerPersonality:
+        parsed.data.managerPersonality ??
+        settings.aiPersonality ??
+        "the_manager",
       activeContext: parsed.data.activeContext,
     });
 

@@ -10,10 +10,15 @@ import {
   Handshake,
   Plus,
   Quote,
+  ShieldCheck,
   Trash2,
 } from "lucide-react";
 import type { CommitmentRecord, CommitmentStatus } from "@/types/meetflow";
 import { addCalendarDays } from "@/lib/rollover";
+import {
+  HeadOfTableEmblem,
+  TribalPatternOverlay,
+} from "@/components/arena/ArenaGraphics";
 
 interface CommitmentsViewProps {
   commitments: CommitmentRecord[];
@@ -43,7 +48,9 @@ export function CommitmentsView({
   onDeleteCommitment,
   onOpenMeeting,
 }: CommitmentsViewProps) {
-  const [filter, setFilter] = useState<"open" | "approaching" | "completed" | "all">("open");
+  const [filter, setFilter] = useState<
+    "open" | "approaching" | "overdue" | "completed" | "all"
+  >("open");
   const [showAdd, setShowAdd] = useState(false);
   const [newText, setNewText] = useState("");
   const [newOwner, setNewOwner] = useState(userIdentity);
@@ -74,18 +81,27 @@ export function CommitmentsView({
 
   const filtered = useMemo(() => {
     return commitments.filter((c) => {
-      if (filter === "open") return c.status === "open" || c.status === "at_risk";
+      if (filter === "open")
+        return c.status === "open" || c.status === "at_risk";
       if (filter === "completed") return c.status === "completed";
+      if (filter === "overdue") {
+        return (
+          (c.status === "open" || c.status === "at_risk") &&
+          c.expectedDeadline !== null &&
+          c.expectedDeadline < today
+        );
+      }
       if (filter === "approaching") {
         return (
           (c.status === "open" || c.status === "at_risk") &&
           c.expectedDeadline !== null &&
+          c.expectedDeadline >= today &&
           c.expectedDeadline <= threeDaysOut
         );
       }
       return true;
     });
-  }, [commitments, filter, threeDaysOut]);
+  }, [commitments, filter, today, threeDaysOut]);
 
   async function handleAdd(e: React.FormEvent) {
     e.preventDefault();
@@ -97,7 +113,7 @@ export function CommitmentsView({
         owner: newOwner.trim() || userIdentity,
         meetingDate: today,
         expectedDeadline: newDeadline.trim() || null,
-        supportingContext: "Logged manually in MeetFlow",
+        supportingContext: "Logged manually in Player Contracts",
       });
       setNewText("");
       setNewDeadline("");
@@ -107,90 +123,133 @@ export function CommitmentsView({
     }
   }
 
+  const fulfillmentRate =
+    commitments.length > 0
+      ? Math.round((stats.completed / commitments.length) * 100)
+      : 100;
+
   return (
     <div className="space-y-6">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-            Commitment Tracker
-          </h1>
-          <p className="mt-0.5 text-sm text-slate-500">
-            Explicit promises made during meetings — hypotheticals and tentative
-            suggestions are automatically excluded.
-          </p>
+      {/* Tribal Chief Accountability Header */}
+      <section className="arena-head-of-table p-6">
+        <TribalPatternOverlay className="absolute right-0 bottom-0 h-28 w-72 text-amber-400 opacity-45" />
+        <div className="relative flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <div className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-[0.16em] text-amber-300">
+              <HeadOfTableEmblem className="h-3.5 w-3.5" />
+              Acknowledge Your Responsibilities
+            </div>
+            <h1 className="mt-1.5 text-2xl font-bold tracking-tight text-[var(--mf-text)]">
+              Player Contracts
+            </h1>
+            <p className="mt-1 max-w-2xl text-sm text-[var(--mf-text-secondary)]">
+              Every explicit promise made in Team Huddles. Own what you committed to, track who is waiting, and close contracts on time.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowAdd((v) => !v)}
+            className="mf-btn-primary inline-flex shrink-0 items-center gap-2 px-4 py-2.5 text-xs font-semibold sm:text-sm"
+          >
+            <Plus className="h-4 w-4" />
+            Log Contract
+          </button>
         </div>
-        <button
-          type="button"
-          onClick={() => setShowAdd((v) => !v)}
-          className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-indigo-700"
-        >
-          <Plus className="h-4 w-4" />
-          Log Commitment
-        </button>
-      </div>
+      </section>
 
       {/* Summary Stats */}
       <div className="grid grid-cols-2 gap-3.5 md:grid-cols-4">
-        <div className="rounded-2xl border border-slate-200 bg-white p-4">
-          <div className="text-xs font-semibold text-slate-500">Open Promises</div>
-          <div className="mt-1.5 text-2xl font-bold text-slate-900">{stats.open}</div>
+        <div className="mf-card p-4">
+          <div className="text-xs font-medium text-[var(--mf-text-secondary)]">
+            Pending Ownership
+          </div>
+          <div className="mt-2 text-2xl font-bold tabular-nums text-[var(--mf-text)]">
+            {stats.open}
+          </div>
+          <p className="mt-0.5 text-[11px] text-[var(--mf-text-muted)]">
+            Active promises
+          </p>
         </div>
-        <div className="rounded-2xl border border-amber-200 bg-amber-50/40 p-4">
-          <div className="text-xs font-semibold text-amber-700">Due Within 3 Days</div>
-          <div className="mt-1.5 text-2xl font-bold text-amber-900">{stats.approaching}</div>
+        <div className="mf-card border-amber-500/25 p-4">
+          <div className="text-xs font-medium text-amber-300">Due Soon (3d)</div>
+          <div className="mt-2 text-2xl font-bold tabular-nums text-amber-300">
+            {stats.approaching}
+          </div>
+          <p className="mt-0.5 text-[11px] text-[var(--mf-text-muted)]">
+            Approaching deadline
+          </p>
         </div>
-        <div className="rounded-2xl border border-rose-200 bg-rose-50/40 p-4">
-          <div className="text-xs font-semibold text-rose-700">Past Expected Date</div>
-          <div className="mt-1.5 text-2xl font-bold text-rose-900">{stats.overdue}</div>
+        <div className="mf-card border-red-500/30 p-4">
+          <div className="text-xs font-medium text-red-300">Overdue</div>
+          <div
+            className={`mt-2 text-2xl font-bold tabular-nums ${
+              stats.overdue > 0 ? "text-red-400" : "text-[var(--mf-text)]"
+            }`}
+          >
+            {stats.overdue}
+          </div>
+          <p className="mt-0.5 text-[11px] text-[var(--mf-text-muted)]">
+            Needs immediate follow-up
+          </p>
         </div>
-        <div className="rounded-2xl border border-emerald-200 bg-emerald-50/40 p-4">
-          <div className="text-xs font-semibold text-emerald-700">Fulfilled</div>
-          <div className="mt-1.5 text-2xl font-bold text-emerald-900">{stats.completed}</div>
+        <div className="mf-card border-emerald-500/25 p-4">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-medium text-emerald-300">
+              Fulfilled
+            </span>
+            <ShieldCheck className="h-4 w-4 text-emerald-400" />
+          </div>
+          <div className="mt-2 text-2xl font-bold tabular-nums text-emerald-400">
+            {stats.completed}
+          </div>
+          <p className="mt-0.5 text-[11px] text-[var(--mf-text-muted)]">
+            {fulfillmentRate}% fulfillment rate
+          </p>
         </div>
       </div>
 
       {showAdd && (
-        <form
-          onSubmit={handleAdd}
-          className="rounded-2xl border border-indigo-200 bg-white p-4 shadow-2xs"
-        >
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
+        <form onSubmit={handleAdd} className="mf-card p-5">
+          <div className="text-xs font-semibold uppercase tracking-wider text-[var(--mf-accent-text)]">
+            Log New Player Contract
+          </div>
+          <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-4">
             <input
               type="text"
               required
-              placeholder="e.g. Share updated Permissions Lab prompt"
+              placeholder="e.g. Deliver updated launch timeline to design"
               value={newText}
               onChange={(e) => setNewText(e.target.value)}
-              className="rounded-xl border border-slate-200 px-3 py-2 text-sm sm:col-span-2 focus:border-indigo-500 focus:outline-none"
+              className="mf-input px-3 py-2 text-sm sm:col-span-2"
             />
             <input
               type="text"
               placeholder="Owner"
               value={newOwner}
               onChange={(e) => setNewOwner(e.target.value)}
-              className="rounded-xl border border-slate-200 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
+              className="mf-input px-3 py-2 text-sm"
             />
             <input
               type="date"
               value={newDeadline}
               onChange={(e) => setNewDeadline(e.target.value)}
-              className="rounded-xl border border-slate-200 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
+              className="mf-input px-3 py-2 text-sm"
             />
           </div>
           <div className="mt-3 flex justify-end gap-2">
             <button
               type="button"
               onClick={() => setShowAdd(false)}
-              className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+              className="mf-btn-secondary px-3.5 py-1.5 text-xs font-semibold"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={saving}
-              className="rounded-lg bg-indigo-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+              className="mf-btn-primary px-4 py-1.5 text-xs font-semibold disabled:opacity-50"
             >
-              {saving ? "Saving..." : "Save Commitment"}
+              {saving ? "Saving..." : "Save Contract"}
             </button>
           </div>
         </form>
@@ -200,8 +259,9 @@ export function CommitmentsView({
       <div className="flex flex-wrap gap-2">
         {(
           [
-            ["open", `Unresolved (${stats.open})`],
-            ["approaching", `Approaching / Overdue (${stats.approaching + stats.overdue})`],
+            ["open", `Pending (${stats.open})`],
+            ["approaching", `Due Soon (${stats.approaching})`],
+            ["overdue", `Overdue (${stats.overdue})`],
             ["completed", `Fulfilled (${stats.completed})`],
             ["all", `All (${commitments.length})`],
           ] as const
@@ -212,8 +272,8 @@ export function CommitmentsView({
             onClick={() => setFilter(id)}
             className={`rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${
               filter === id
-                ? "bg-indigo-600 text-white"
-                : "border border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                ? "border border-[var(--mf-accent-border)] bg-[var(--mf-accent-soft)] text-[var(--mf-accent-text)]"
+                : "border border-[var(--mf-border)] bg-[var(--mf-surface)] text-[var(--mf-text-secondary)] hover:bg-[var(--mf-surface-hover)] hover:text-[var(--mf-text)]"
             }`}
           >
             {label}
@@ -221,16 +281,15 @@ export function CommitmentsView({
         ))}
       </div>
 
-      {/* Commitments List */}
+      {/* Contracts List */}
       {filtered.length === 0 ? (
-        <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-10 text-center">
-          <Handshake className="mx-auto h-8 w-8 text-slate-300" />
-          <p className="mt-2 text-sm font-medium text-slate-600">
-            No commitments in this view.
+        <div className="mf-card p-10 text-center">
+          <Handshake className="mx-auto h-8 w-8 text-[var(--mf-text-muted)]" />
+          <p className="mt-2.5 text-sm font-medium text-[var(--mf-text)]">
+            No Player Contracts in this view
           </p>
-          <p className="mt-1 text-xs text-slate-400">
-            Commitments are automatically extracted whenever you analyze or sync a
-            meeting.
+          <p className="mt-1 text-xs text-[var(--mf-text-muted)]">
+            Commitments are automatically extracted whenever you analyze or sync a Team Huddle.
           </p>
         </div>
       ) : (
@@ -249,75 +308,135 @@ export function CommitmentsView({
             return (
               <div
                 key={c.id}
-                className="rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs"
+                className={`mf-card mf-card-hover p-4 ${
+                  isOverdue
+                    ? "border-red-500/40"
+                    : isApproaching
+                      ? "border-amber-500/35"
+                      : c.status === "completed"
+                        ? "border-emerald-500/25 opacity-80"
+                        : ""
+                }`}
               >
                 <div className="flex items-start justify-between gap-3">
-                  <div className="flex items-start gap-3">
+                  <div className="flex items-start gap-3 min-w-0 flex-1">
                     <button
                       type="button"
                       onClick={() =>
                         onUpdateCommitment(c.id, {
-                          status: c.status === "completed" ? "open" : "completed",
+                          status:
+                            c.status === "completed" ? "open" : "completed",
                         })
                       }
-                      className="mt-0.5 text-slate-400 hover:text-emerald-600"
+                      className="mt-0.5 text-[var(--mf-text-muted)] transition hover:text-emerald-400"
                       title={
                         c.status === "completed"
-                          ? "Mark unresolved"
+                          ? "Mark pending"
                           : "Mark fulfilled"
                       }
                     >
                       {c.status === "completed" ? (
-                        <CheckCircle2 className="h-5 w-5 text-emerald-600" />
+                        <CheckCircle2 className="h-5 w-5 text-emerald-400" />
                       ) : (
                         <Circle className="h-5 w-5" />
                       )}
                     </button>
-                    <div>
-                      <div
-                        className={`text-sm font-semibold ${
-                          c.status === "completed"
-                            ? "text-slate-400 line-through"
-                            : "text-slate-900"
-                        }`}
-                      >
-                        {c.commitment}
+
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span
+                          className={`text-sm font-semibold ${
+                            c.status === "completed"
+                              ? "line-through text-[var(--mf-text-muted)]"
+                              : "text-[var(--mf-text)]"
+                          }`}
+                        >
+                          {c.commitment}
+                        </span>
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
+                            c.status === "completed"
+                              ? "border border-emerald-500/30 bg-emerald-500/15 text-emerald-300"
+                              : isOverdue
+                                ? "border border-red-500/35 bg-red-500/15 text-red-300"
+                                : isApproaching
+                                  ? "border border-amber-500/35 bg-amber-500/15 text-amber-300"
+                                  : "border border-[var(--mf-border)] bg-[var(--mf-bg-subtle)] text-[var(--mf-text-secondary)]"
+                          }`}
+                        >
+                          {c.status === "completed"
+                            ? "Fulfilled"
+                            : isOverdue
+                              ? "Overdue"
+                              : isApproaching
+                                ? "Due Soon"
+                                : c.status === "at_risk"
+                                  ? "At Risk"
+                                  : "Pending"}
+                        </span>
                       </div>
-                      <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-500">
-                        <span className="font-medium text-slate-700">{c.owner}</span>
-                        <span>•</span>
-                        <span>{c.sourceMeeting}</span>
-                        <span>({c.meetingDate})</span>
+
+                      <div className="mt-1.5 flex flex-wrap items-center gap-2.5 text-xs text-[var(--mf-text-muted)]">
+                        <span>
+                          Committed by:{" "}
+                          <strong className="font-semibold text-[var(--mf-text-secondary)]">
+                            {c.owner}
+                          </strong>
+                        </span>
+                        <span>·</span>
+                        <span>
+                          Huddle: {c.sourceMeeting} ({c.meetingDate})
+                        </span>
                         {c.expectedDeadline && (
                           <span
-                            className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-semibold ${
+                            className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold tabular-nums ${
                               isOverdue
-                                ? "bg-rose-100 text-rose-700"
+                                ? "bg-red-500/15 text-red-300"
                                 : isApproaching
-                                  ? "bg-amber-100 text-amber-800"
-                                  : "bg-slate-100 text-slate-700"
+                                  ? "bg-amber-500/15 text-amber-300"
+                                  : "bg-[var(--mf-bg-subtle)] text-[var(--mf-text-secondary)]"
                             }`}
                           >
-                            {isOverdue && <AlertTriangle className="h-3 w-3" />}
+                            {isOverdue && (
+                              <AlertTriangle className="h-3 w-3" />
+                            )}
                             <Calendar className="h-3 w-3" />
-                            Expected: {c.expectedDeadline}
+                            Deadline: {c.expectedDeadline}
                           </span>
                         )}
                       </div>
-                      <div className="mt-2 flex items-start gap-1.5 rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-600">
-                        <Quote className="mt-0.5 h-3 w-3 shrink-0 text-slate-400" />
-                        <span>{c.supportingContext}</span>
-                      </div>
+
+                      {c.supportingContext && (
+                        <div className="mt-2.5 flex items-start gap-2 rounded-xl border border-[var(--mf-border)] bg-[var(--mf-bg-subtle)] px-3 py-2 text-xs text-[var(--mf-text-secondary)]">
+                          <Quote className="mt-0.5 h-3 w-3 shrink-0 text-[var(--mf-accent-text)]" />
+                          <span>{c.supportingContext}</span>
+                        </div>
+                      )}
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <select
+                      value={c.status}
+                      onChange={(e) =>
+                        void onUpdateCommitment(c.id, {
+                          status: e.target.value as CommitmentStatus,
+                        })
+                      }
+                      aria-label={`Status for ${c.commitment}`}
+                      className="mf-input hidden px-2 py-1 text-[11px] sm:block"
+                    >
+                      <option value="open">Pending</option>
+                      <option value="at_risk">At Risk</option>
+                      <option value="completed">Fulfilled</option>
+                      <option value="dismissed">Dismissed</option>
+                    </select>
                     {c.sourceMeetingId && (
                       <button
                         type="button"
                         onClick={() => onOpenMeeting(c.sourceMeetingId!)}
-                        className="rounded-lg border border-slate-200 p-1.5 text-slate-500 hover:bg-indigo-50 hover:text-indigo-600"
-                        title="View source meeting"
+                        className="rounded-lg border border-[var(--mf-border)] p-1.5 text-[var(--mf-text-muted)] transition hover:border-[var(--mf-accent-border)] hover:text-[var(--mf-accent-text)]"
+                        title="Open source Team Huddle"
                       >
                         <ExternalLink className="h-3.5 w-3.5" />
                       </button>
@@ -325,8 +444,8 @@ export function CommitmentsView({
                     <button
                       type="button"
                       onClick={() => onDeleteCommitment(c.id)}
-                      className="rounded-lg border border-slate-200 p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
-                      title="Delete commitment"
+                      className="rounded-lg border border-[var(--mf-border)] p-1.5 text-[var(--mf-text-muted)] transition hover:border-red-500/35 hover:bg-red-500/15 hover:text-red-400"
+                      title="Remove contract"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>

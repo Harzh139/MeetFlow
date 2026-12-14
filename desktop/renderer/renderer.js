@@ -6,6 +6,7 @@
   const panelView = document.getElementById("panel-view");
   const connDot = document.getElementById("conn-dot");
   const quotaLabel = document.getElementById("quota-label");
+  const personalitySelect = document.getElementById("personality-select");
   const personaSelect = document.getElementById("persona-select");
   const btnMute = document.getElementById("btn-mute");
   const btnSettings = document.getElementById("btn-settings");
@@ -30,8 +31,22 @@
     backendUrl: "http://localhost:3000",
     companionToken: "",
     persona: "jarvis_hinglish",
+    managerPersonality: "the_manager",
+    arenaMode: "champions_arena",
     muted: false,
   };
+
+  function applyArenaTheme(mode) {
+    const valid = [
+      "champions_arena",
+      "tribal_chief",
+      "the_chase",
+      "captains_room",
+    ];
+    const resolved = valid.includes(mode) ? mode : "champions_arena";
+    config.arenaMode = resolved;
+    document.documentElement.setAttribute("data-arena-mode", resolved);
+  }
   let convState = "idle";
   let messages = [];
   let recognition = null;
@@ -250,6 +265,13 @@
       }
       const data = await res.json();
       messages = data.messages || [];
+      if (data.arenaMode) {
+        applyArenaTheme(data.arenaMode);
+      }
+      if (data.aiPersonality) {
+        config.managerPersonality = data.aiPersonality;
+        if (personalitySelect) personalitySelect.value = data.aiPersonality;
+      }
       if (data.quota) {
         quotaLabel.textContent = `${data.quota.activeModel} · Free (${data.quota.requestsToday}/${data.quota.maxRequestsPerDay})`;
         setConvState(data.quota.isQuotaExhausted ? "quota_exhausted" : "idle");
@@ -285,6 +307,7 @@
           source: "desktop",
           mode,
           persona: config.persona,
+          managerPersonality: config.managerPersonality,
         }),
       });
       const data = await res.json();
@@ -461,6 +484,12 @@
     config.persona = personaSelect.value;
     await api.saveConfig({ persona: config.persona });
   };
+  if (personalitySelect) {
+    personalitySelect.onchange = async () => {
+      config.managerPersonality = personalitySelect.value;
+      await api.saveConfig({ managerPersonality: config.managerPersonality });
+    };
+  }
   btnSaveSettings.onclick = async () => {
     config = await api.saveConfig({
       backendUrl: inputBackendUrl.value.trim() || "http://localhost:3000",

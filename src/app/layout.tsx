@@ -2,9 +2,9 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "MeetFlow — AI Meeting & Productivity Workspace",
+  title: "MeetFlow: The Champions' Arena — Plan Like a Captain. Execute Like a Champion.",
   description:
-    "Convert meetings into actionable work, manage commitments, track progress, and stay organized with MeetFlow.",
+    "AI-powered productivity command centre. Convert meetings into actionable work, own your commitments, track season performance, and execute Main Event priorities.",
 };
 
 export default function RootLayout({
@@ -13,7 +13,12 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en" data-theme="dark" data-accent="violet" suppressHydrationWarning>
+    <html
+      lang="en"
+      data-theme="dark"
+      data-arena-mode="champions_arena"
+      suppressHydrationWarning
+    >
       <body className="min-h-screen antialiased">
         {children}
       </body>

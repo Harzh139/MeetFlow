@@ -22,13 +22,18 @@ import {
   User,
 } from "lucide-react";
 import type {
-  AccentPreference,
+  ArenaMode,
+  ManagerPersonality,
   SyncHistoryRecord,
   SystemStatus,
   ThemePreference,
   UserSettings,
   WisprConnectionPublicStatus,
 } from "@/types/meetflow";
+import {
+  ARENA_MODE_LIST,
+  MANAGER_PERSONALITIES,
+} from "@/lib/arena-theme";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 
 interface SettingsViewProps {
@@ -49,17 +54,6 @@ const COMMON_TIMEZONES = [
   "Asia/Singapore",
   "Asia/Tokyo",
   "Australia/Sydney",
-];
-
-const ACCENT_OPTIONS: Array<{
-  id: AccentPreference;
-  label: string;
-  swatch: string;
-}> = [
-  { id: "violet", label: "Violet", swatch: "#8b5cf6" },
-  { id: "indigo", label: "Indigo", swatch: "#6366f1" },
-  { id: "cyan", label: "Cyan", swatch: "#06b6d4" },
-  { id: "emerald", label: "Emerald", swatch: "#10b981" },
 ];
 
 export function SettingsView({
@@ -145,9 +139,23 @@ export function SettingsView({
     await onSaveSettings({ theme });
   }
 
-  async function handleAccentChange(accentColor: AccentPreference) {
-    setForm((prev) => ({ ...prev, accentColor }));
-    await onSaveSettings({ accentColor });
+  async function handleArenaModeChange(arenaMode: ArenaMode) {
+    const modeCfg = ARENA_MODE_LIST.find((m) => m.id === arenaMode);
+    const nextPersonality = modeCfg?.defaultPersonality ?? form.aiPersonality;
+    setForm((prev) => ({
+      ...prev,
+      arenaMode,
+      aiPersonality: nextPersonality,
+    }));
+    await onSaveSettings({
+      arenaMode,
+      aiPersonality: nextPersonality,
+    });
+  }
+
+  async function handlePersonalityChange(aiPersonality: ManagerPersonality) {
+    setForm((prev) => ({ ...prev, aiPersonality }));
+    await onSaveSettings({ aiPersonality });
   }
 
   async function handleConnectWispr() {
@@ -325,84 +333,143 @@ export function SettingsView({
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-2xl font-semibold tracking-tight text-[var(--mf-text)]">
-          Settings
+        <div className="text-[11px] font-bold uppercase tracking-[0.16em] text-[var(--mf-accent-text)]">
+          Control Room · Experience Modes &amp; Configuration
+        </div>
+        <h1 className="mt-1 text-2xl font-bold tracking-tight text-[var(--mf-text)]">
+          Control Room
         </h1>
         <p className="mt-1 text-sm text-[var(--mf-text-secondary)]">
-          Manage your profile, integrations, appearance, notifications, and privacy controls.
+          Switch between the four Champions&apos; Arena experience modes, configure The Manager AI personality, and manage integrations.
         </p>
       </div>
 
-      {/* SECTION 1: APPEARANCE */}
-      <section className="mf-card p-6">
-        <div className="flex items-center gap-2">
-          <Palette className="h-4 w-4 text-[var(--mf-accent-text)]" />
-          <h2 className="text-base font-semibold text-[var(--mf-text)]">
-            Appearance
-          </h2>
-        </div>
-        <p className="mt-1 text-xs text-[var(--mf-text-muted)]">
-          Customize MeetFlow&apos;s interface theme and accent color.
-        </p>
-
-        <div className="mt-5 grid grid-cols-1 gap-5 md:grid-cols-2">
+      {/* SECTION 1: CHAMPIONS' ARENA EXPERIENCE MODES */}
+      <section className="mf-card p-6 space-y-6">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <span className="block text-xs font-medium text-[var(--mf-text-secondary)]">
-              Color Mode
-            </span>
-            <div className="mt-2 inline-flex rounded-xl border border-[var(--mf-border)] bg-[var(--mf-bg-subtle)] p-1">
+            <div className="flex items-center gap-2">
+              <Palette className="h-4 w-4 text-[var(--mf-accent-text)]" />
+              <h2 className="text-base font-semibold text-[var(--mf-text)]">
+                Experience Modes
+              </h2>
+            </div>
+            <p className="mt-1 text-xs text-[var(--mf-text-muted)]">
+              Choose your Arena atmosphere. Persists across web sessions and automatically themes the Desktop Companion orb.
+            </p>
+          </div>
+
+          <div className="inline-flex rounded-xl border border-[var(--mf-border)] bg-[var(--mf-bg-subtle)] p-1">
+            <button
+              type="button"
+              onClick={() => void handleThemeChange("dark")}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+                (form.theme ?? "dark") === "dark"
+                  ? "bg-[var(--mf-accent-soft)] text-[var(--mf-accent-text)]"
+                  : "text-[var(--mf-text-secondary)] hover:text-[var(--mf-text)]"
+              }`}
+            >
+              <Moon className="h-3.5 w-3.5" /> Dark
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleThemeChange("light")}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+                form.theme === "light"
+                  ? "bg-[var(--mf-accent-soft)] text-[var(--mf-accent-text)]"
+                  : "text-[var(--mf-text-secondary)] hover:text-[var(--mf-text)]"
+              }`}
+            >
+              <Sun className="h-3.5 w-3.5" /> Light
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2">
+          {ARENA_MODE_LIST.map((mode) => {
+            const active = (form.arenaMode ?? "champions_arena") === mode.id;
+            return (
               <button
+                key={mode.id}
                 type="button"
-                onClick={() => void handleThemeChange("dark")}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium transition ${
-                  (form.theme ?? "dark") === "dark"
-                    ? "bg-[var(--mf-accent-soft)] text-[var(--mf-accent-text)]"
-                    : "text-[var(--mf-text-secondary)] hover:text-[var(--mf-text)]"
+                onClick={() => void handleArenaModeChange(mode.id)}
+                className={`rounded-2xl border p-4 text-left transition ${
+                  active
+                    ? "border-[var(--mf-accent-border)] bg-[var(--mf-accent-soft)] shadow-[var(--mf-shadow-glow)]"
+                    : "border-[var(--mf-border)] bg-[var(--mf-bg-subtle)] hover:border-[var(--mf-border-strong)] hover:bg-[var(--mf-surface-hover)]"
                 }`}
               >
-                <Moon className="h-3.5 w-3.5" /> Dark
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-sm font-bold text-[var(--mf-text)]">
+                    {mode.name}
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    {mode.swatches.map((hex, i) => (
+                      <span
+                        key={i}
+                        className="h-3.5 w-3.5 rounded-full border border-white/20"
+                        style={{ backgroundColor: hex }}
+                      />
+                    ))}
+                  </div>
+                </div>
+                <div className="mt-1 text-[11px] font-semibold uppercase tracking-wider text-[var(--mf-accent-text)]">
+                  {mode.pillar}
+                </div>
+                <p className="mt-1.5 text-xs leading-relaxed text-[var(--mf-text-secondary)]">
+                  {mode.description}
+                </p>
+                {active && (
+                  <div className="mt-2.5 inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-400">
+                    <CheckCircle2 className="h-3.5 w-3.5" /> Active Mode
+                  </div>
+                )}
               </button>
-              <button
-                type="button"
-                onClick={() => void handleThemeChange("light")}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium transition ${
-                  form.theme === "light"
-                    ? "bg-[var(--mf-accent-soft)] text-[var(--mf-accent-text)]"
-                    : "text-[var(--mf-text-secondary)] hover:text-[var(--mf-text)]"
-                }`}
-              >
-                <Sun className="h-3.5 w-3.5" /> Light
-              </button>
+            );
+          })}
+        </div>
+
+        {/* AI Manager Personality Selector */}
+        <div className="border-t border-[var(--mf-border)] pt-5">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-semibold text-[var(--mf-text)]">
+                The Manager — AI Assistant Personality
+              </h3>
+              <p className="mt-0.5 text-xs text-[var(--mf-text-muted)]">
+                Changes communication style only — all four personalities use the exact same backend, database, tools, and factual grounding.
+              </p>
             </div>
           </div>
 
-          <div>
-            <span className="block text-xs font-medium text-[var(--mf-text-secondary)]">
-              Accent Color
-            </span>
-            <div className="mt-2 flex flex-wrap items-center gap-2">
-              {ACCENT_OPTIONS.map((opt) => {
-                const selected = (form.accentColor ?? "violet") === opt.id;
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => void handleAccentChange(opt.id)}
-                    className={`inline-flex items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-medium transition ${
-                      selected
-                        ? "border-[var(--mf-accent-border)] bg-[var(--mf-accent-soft)] text-[var(--mf-text)]"
-                        : "border-[var(--mf-border)] bg-[var(--mf-bg-subtle)] text-[var(--mf-text-secondary)] hover:border-[var(--mf-border-strong)]"
-                    }`}
-                  >
-                    <span
-                      className="h-3 w-3 rounded-full"
-                      style={{ backgroundColor: opt.swatch }}
-                    />
-                    {opt.label}
-                  </button>
-                );
-              })}
-            </div>
+          <div className="mt-3.5 grid grid-cols-1 gap-3 md:grid-cols-2">
+            {MANAGER_PERSONALITIES.map((p) => {
+              const selected = (form.aiPersonality ?? "the_manager") === p.id;
+              return (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => void handlePersonalityChange(p.id)}
+                  className={`rounded-xl border p-3.5 text-left transition ${
+                    selected
+                      ? "border-[var(--mf-accent-border)] bg-[var(--mf-accent-soft)]"
+                      : "border-[var(--mf-border)] bg-[var(--mf-bg-subtle)] hover:border-[var(--mf-border-strong)]"
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-[var(--mf-text)]">
+                      {p.name}
+                    </span>
+                    <span className="text-[10px] font-medium text-[var(--mf-text-muted)]">
+                      {p.subtitle}
+                    </span>
+                  </div>
+                  <p className="mt-2 text-xs italic leading-relaxed text-[var(--mf-text-secondary)]">
+                    &ldquo;{p.sampleQuote}&rdquo;
+                  </p>
+                </button>
+              );
+            })}
           </div>
         </div>
       </section>

@@ -229,6 +229,12 @@ export const UpdateSettingsSchema = z.object({
   fallbackModel: z.string().trim().max(100).optional(),
   theme: z.enum(["dark", "light"]).optional(),
   accentColor: z.enum(["violet", "indigo", "cyan", "emerald"]).optional(),
+  arenaMode: z
+    .enum(["champions_arena", "tribal_chief", "the_chase", "captains_room"])
+    .optional(),
+  aiPersonality: z
+    .enum(["tribal_chief", "the_chase", "the_captain", "the_manager"])
+    .optional(),
   gamificationEnabled: z.boolean().optional(),
   notifications: z
     .object({

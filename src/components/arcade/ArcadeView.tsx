@@ -449,8 +449,8 @@ export function ArcadeView({ onAllowanceChange }: ArcadeViewProps) {
             <Gamepad2 className="h-3.5 w-3.5" />
             <span>Fair-Play Break Mode</span>
           </div>
-          <h1 className="mt-2 text-2xl font-semibold tracking-tight text-[var(--mf-text)]">
-            MeetFlow Arcade
+          <h1 className="mt-2 text-2xl font-bold tracking-tight text-[var(--mf-text)]">
+            Entertainment Zone
           </h1>
           <p className="mt-1 text-sm text-[var(--mf-text-secondary)]">
             Recharge with a quick mini-game. Up to 10 minutes of active play per rolling 2-hour window.
