@@ -30,6 +30,8 @@ export async function GET(request: Request) {
       timezone: settings.timezone,
       arenaMode: settings.arenaMode ?? "champions_arena",
       aiPersonality: settings.aiPersonality ?? "the_manager",
+      legendsCorner: settings.legendsCorner ?? "all_three",
+      dailyEntranceEnabled: settings.dailyEntranceEnabled ?? true,
       quota,
     },
     { status: 200, headers: buildAssistantCorsHeaders(request) }

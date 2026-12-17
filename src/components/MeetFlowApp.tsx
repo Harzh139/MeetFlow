@@ -6,6 +6,7 @@ import {
   CalendarDays,
   CheckCircle2,
   CheckSquare,
+  Crown,
   Gamepad2,
   Handshake,
   LayoutDashboard,
@@ -22,6 +23,8 @@ import type {
   ArcadeAllowanceStatus,
   CommitmentRecord,
   CommitmentStatus,
+  LegendId,
+  LegendsCorner,
   ManagerPersonality,
   MeetingRecord,
   SystemStatus,
@@ -36,15 +39,19 @@ import { CommitmentsView } from "@/components/CommitmentsView";
 import { CalendarView } from "@/components/CalendarView";
 import { InsightsView } from "@/components/InsightsView";
 import { ChampionshipsView } from "@/components/ChampionshipsView";
+import { LegendsLoungeView } from "@/components/legends/LegendsLoungeView";
+import { DailyEntranceOverlay } from "@/components/legends/DailyEntranceOverlay";
 import { ArcadeView } from "@/components/arcade/ArcadeView";
 import { SettingsView } from "@/components/SettingsView";
 import { MeetFlowAssistantPanel } from "@/components/assistant/MeetFlowAssistantPanel";
 import { ArenaCrestIcon } from "@/components/arena/ArenaGraphics";
 import { getArenaModeConfig } from "@/lib/arena-theme";
+import { cornerToArenaMode, cornerToManagerPersonality } from "@/lib/legends";
 import { isMyTask } from "@/lib/ownership";
 
 type ActiveNav =
   | "overview"
+  | "legends"
   | "tasks"
   | "meetings"
   | "commitments"
@@ -75,6 +82,8 @@ const DEFAULT_SETTINGS: UserSettings = {
   accentColor: "violet",
   arenaMode: "champions_arena",
   aiPersonality: "the_manager",
+  legendsCorner: "all_three",
+  dailyEntranceEnabled: true,
   gamificationEnabled: true,
   notifications: {
     overdueAlerts: true,
@@ -118,6 +127,25 @@ export function MeetFlowApp() {
   const [rollingOver, setRollingOver] = useState(false);
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const [assistantOpen, setAssistantOpen] = useState(false);
+  const [entranceOpen, setEntranceOpen] = useState(false);
+  const [initialLegendRoom, setInitialLegendRoom] = useState<LegendId | null>(
+    null
+  );
+
+  // Trigger optional Daily Entrance at most once per calendar day (never forced on every login)
+  useEffect(() => {
+    if (loading || typeof window === "undefined") return;
+    if (settings.dailyEntranceEnabled === false) return;
+    const seenKey = `meetflow_legends_entrance_seen_${systemStatus.today}`;
+    try {
+      if (!window.localStorage.getItem(seenKey)) {
+        window.localStorage.setItem(seenKey, "1");
+        setEntranceOpen(true);
+      }
+    } catch {
+      // Ignore storage restrictions
+    }
+  }, [loading, settings.dailyEntranceEnabled, systemStatus.today]);
 
   // Sync theme & Champions' Arena Experience Mode CSS tokens to <html>
   useEffect(() => {
@@ -215,6 +243,8 @@ export function MeetFlowApp() {
       const params = new URLSearchParams(window.location.search);
       const tabParam = params.get("tab");
       if (tabParam === "settings") setActiveNav("settings");
+      else if (tabParam === "legends" || tabParam === "lounge")
+        setActiveNav("legends");
       else if (tabParam === "tasks" || tabParam === "dashboard")
         setActiveNav("tasks");
       else if (tabParam === "meetings" || tabParam === "history")
@@ -483,6 +513,14 @@ export function MeetFlowApp() {
     showToast("Settings saved", "success");
   }
 
+  async function handleCornerChange(corner: LegendsCorner) {
+    await handleSaveSettings({
+      legendsCorner: corner,
+      aiPersonality: cornerToManagerPersonality(corner),
+      arenaMode: cornerToArenaMode(corner),
+    });
+  }
+
   async function handleMeetingSaved(result: {
     meetingId: string;
     savedCount: number;
@@ -519,6 +557,7 @@ export function MeetFlowApp() {
     badge?: string | number;
   }> = [
     { id: "overview", label: "Champions' Arena", icon: LayoutDashboard },
+    { id: "legends", label: "Legends' Lounge", icon: Crown },
     {
       id: "tasks",
       label: "Match Card",
@@ -784,6 +823,7 @@ export function MeetFlowApp() {
                   today={systemStatus.today}
                   userIdentity={settings.userIdentity}
                   arenaMode={activeArenaMode}
+                  legendsCorner={settings.legendsCorner ?? "all_three"}
                   gamificationEnabled={settings.gamificationEnabled ?? true}
                   arcadeAllowance={arcadeAllowance}
                   rollingOver={rollingOver}
@@ -799,8 +839,37 @@ export function MeetFlowApp() {
                     if (opts?.meetingId) setSelectedMeetingId(opts.meetingId);
                     if (opts?.openAnalyze) setInitialMeetingsSubTab("analyze");
                     if (opts?.openNewTask) setOpenNewTaskFlag(true);
+                    if (opts?.legendId) setInitialLegendRoom(opts.legendId);
                     setActiveNav(tab);
                   }}
+                />
+              )}
+
+              {activeNav === "legends" && (
+                <LegendsLoungeView
+                  tasks={myTasks}
+                  meetings={meetings}
+                  commitments={commitments}
+                  today={systemStatus.today}
+                  userIdentity={settings.userIdentity}
+                  legendsCorner={settings.legendsCorner ?? "all_three"}
+                  initialActiveLegend={initialLegendRoom}
+                  onConsumeInitialLegend={() => setInitialLegendRoom(null)}
+                  onCornerChange={handleCornerChange}
+                  onReplayEntrance={() => setEntranceOpen(true)}
+                  onToggleTask={(task) =>
+                    handleUpdateTask(task.id, {
+                      status:
+                        task.status === "completed" ? "pending" : "completed",
+                    })
+                  }
+                  onUpdateCommitment={handleUpdateCommitment}
+                  onOpenMeeting={(meetingId) => {
+                    setSelectedMeetingId(meetingId);
+                    setInitialMeetingsSubTab("history");
+                    setActiveNav("meetings");
+                  }}
+                  onNavigate={(tab) => setActiveNav(tab)}
                 />
               )}
 
@@ -934,6 +1003,27 @@ export function MeetFlowApp() {
           )}
         </div>
       </main>
+
+      {/* Optional Daily Entrance Experience */}
+      <DailyEntranceOverlay
+        open={entranceOpen}
+        userIdentity={settings.userIdentity}
+        today={systemStatus.today}
+        tasks={myTasks}
+        meetings={meetings}
+        commitments={commitments}
+        legendsCorner={settings.legendsCorner ?? "all_three"}
+        dailyEntranceEnabled={settings.dailyEntranceEnabled ?? true}
+        onSelectLegend={(legendId) => {
+          setEntranceOpen(false);
+          setInitialLegendRoom(legendId);
+          setActiveNav("legends");
+        }}
+        onSkip={() => setEntranceOpen(false)}
+        onToggleAutoShow={(enabled) => {
+          void handleSaveSettings({ dailyEntranceEnabled: enabled });
+        }}
+      />
 
       {/* The Manager — Persistent Floating Companion (follows across every screen) */}
       <MeetFlowAssistantPanel

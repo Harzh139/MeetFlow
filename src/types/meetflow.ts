@@ -214,6 +214,26 @@ export type ManagerPersonality =
   | "the_chase"
   | "the_captain"
   | "the_manager";
+export type LegendId = "tribal_chief" | "chase_master" | "captain";
+export type LegendsCorner = LegendId | "all_three";
+
+export interface LegendPerspective {
+  legendId: LegendId;
+  label: string;
+  inspirationTheme: string;
+  question: string;
+  advice: string;
+  actionFocus: string;
+  groundedSignals: string[];
+}
+
+export interface LegendsAdviceResponse {
+  generatedAt: string;
+  modelUsed: string;
+  isAiGenerated: boolean;
+  disclaimer: string;
+  perspectives: Record<LegendId, LegendPerspective>;
+}
 export type ArcadeGameId =
   | "snake"
   | "2048"
@@ -270,6 +290,8 @@ export interface UserSettings {
   accentColor?: AccentPreference;
   arenaMode?: ArenaMode;
   aiPersonality?: ManagerPersonality;
+  legendsCorner?: LegendsCorner;
+  dailyEntranceEnabled?: boolean;
   gamificationEnabled?: boolean;
   notifications: NotificationPreferences;
   updatedAt: string;

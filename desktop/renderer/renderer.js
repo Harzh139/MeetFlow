@@ -22,6 +22,7 @@
   const voiceOrbIcon = document.getElementById("voice-orb-icon");
   const stateText = document.getElementById("state-text");
   const liveTranscript = document.getElementById("live-transcript");
+  const btnLegendsAdvice = document.getElementById("btn-legends-advice");
   const btnInterrupt = document.getElementById("btn-interrupt");
   const messagesEl = document.getElementById("messages");
   const chatForm = document.getElementById("chat-form");
@@ -509,6 +510,53 @@
   };
   btnQuit.onclick = () => api.quitApp();
   voiceOrb.onclick = () => toggleVoice();
+  if (btnLegendsAdvice) {
+    btnLegendsAdvice.onclick = async () => {
+      try {
+        btnLegendsAdvice.disabled = true;
+        setConvState("processing");
+        const res = await fetch(`${baseUrl()}/api/legends/advice`, {
+          method: "POST",
+          headers: authHeaders(),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.perspectives) {
+          throw new Error(data.error || "Unable to fetch Legends' Advice.");
+        }
+        const p = data.perspectives;
+        const formatted = [
+          "What Would the Legends Do? (Inspired-by creative perspectives grounded in your real data)",
+          "",
+          `• THE TRIBAL CHIEF — ${p.tribal_chief.advice} [Next: ${p.tribal_chief.actionFocus}]`,
+          `• THE CHASE MASTER — ${p.chase_master.advice} [Next: ${p.chase_master.actionFocus}]`,
+          `• THE CAPTAIN — ${p.captain.advice} [Next: ${p.captain.actionFocus}]`,
+        ].join("\n");
+        messages.push({
+          id: `legends-${Date.now()}`,
+          role: "assistant",
+          content: formatted,
+          createdAt: new Date().toISOString(),
+        });
+        renderMessages();
+        const spokenSummary = `Tribal Chief says: ${p.tribal_chief.actionFocus}. Chase Master says: ${p.chase_master.actionFocus}. The Captain says: ${p.captain.actionFocus}.`;
+        speakJarvis(spokenSummary, () => setConvState("idle"));
+      } catch (err) {
+        messages.push({
+          id: `legends-err-${Date.now()}`,
+          role: "assistant",
+          content:
+            err instanceof Error
+              ? `Legends' Advice error: ${err.message}`
+              : "Could not load Legends' Advice.",
+          createdAt: new Date().toISOString(),
+        });
+        renderMessages();
+        setConvState("idle");
+      } finally {
+        btnLegendsAdvice.disabled = false;
+      }
+    };
+  }
   btnInterrupt.onclick = () => {
     cancelSpeech();
     setConvState("idle");

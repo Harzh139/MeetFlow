@@ -5,6 +5,7 @@ import {
   Bell,
   CheckCircle2,
   Cpu,
+  Crown,
   Database,
   ExternalLink,
   Link2,
@@ -23,6 +24,7 @@ import {
 } from "lucide-react";
 import type {
   ArenaMode,
+  LegendsCorner,
   ManagerPersonality,
   SyncHistoryRecord,
   SystemStatus,
@@ -34,6 +36,11 @@ import {
   ARENA_MODE_LIST,
   MANAGER_PERSONALITIES,
 } from "@/lib/arena-theme";
+import {
+  cornerToArenaMode,
+  cornerToManagerPersonality,
+  LEGENDS_CORNER_OPTIONS,
+} from "@/lib/legends";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 
 interface SettingsViewProps {
@@ -156,6 +163,27 @@ export function SettingsView({
   async function handlePersonalityChange(aiPersonality: ManagerPersonality) {
     setForm((prev) => ({ ...prev, aiPersonality }));
     await onSaveSettings({ aiPersonality });
+  }
+
+  async function handleLegendsCornerChange(legendsCorner: LegendsCorner) {
+    const nextPersonality = cornerToManagerPersonality(legendsCorner);
+    const nextMode = cornerToArenaMode(legendsCorner);
+    setForm((prev) => ({
+      ...prev,
+      legendsCorner,
+      aiPersonality: nextPersonality,
+      arenaMode: nextMode,
+    }));
+    await onSaveSettings({
+      legendsCorner,
+      aiPersonality: nextPersonality,
+      arenaMode: nextMode,
+    });
+  }
+
+  async function handleDailyEntranceToggle(dailyEntranceEnabled: boolean) {
+    setForm((prev) => ({ ...prev, dailyEntranceEnabled }));
+    await onSaveSettings({ dailyEntranceEnabled });
   }
 
   async function handleConnectWispr() {
@@ -427,6 +455,79 @@ export function SettingsView({
               </button>
             );
           })}
+        </div>
+
+        {/* Choose Your Corner (The Legends' Lounge) */}
+        <div className="border-t border-[var(--mf-border)] pt-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <div className="flex items-center gap-2">
+                <Crown className="h-4 w-4 text-[var(--mf-accent-text)]" />
+                <h3 className="text-sm font-semibold text-[var(--mf-text)]">
+                  The Legends&apos; Lounge — Choose Your Corner
+                </h3>
+              </div>
+              <p className="mt-0.5 text-xs text-[var(--mf-text-muted)]">
+                Select your preferred corner to influence AI communication personality and dashboard emphasis. Capabilities, permissions, and factual accuracy remain identical.
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            {LEGENDS_CORNER_OPTIONS.map((opt) => {
+              const selected = (form.legendsCorner ?? "all_three") === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => void handleLegendsCornerChange(opt.id)}
+                  className={`rounded-xl border p-3.5 text-left transition ${
+                    selected
+                      ? "border-[var(--mf-accent-border)] bg-[var(--mf-accent-soft)] shadow-[var(--mf-shadow-glow)]"
+                      : "border-[var(--mf-border)] bg-[var(--mf-bg-subtle)] hover:border-[var(--mf-border-strong)]"
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-[var(--mf-text)]">
+                      {opt.label}
+                    </span>
+                    <div className="flex items-center gap-1">
+                      {opt.swatches.map((hex, i) => (
+                        <span
+                          key={i}
+                          className="h-2.5 w-2.5 rounded-full border border-white/20"
+                          style={{ backgroundColor: hex }}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                  <div className="mt-1 text-[10px] font-bold uppercase tracking-wider text-[var(--mf-accent-text)]">
+                    {opt.tagline}
+                  </div>
+                  <p className="mt-1.5 text-[11px] leading-relaxed text-[var(--mf-text-secondary)]">
+                    {opt.description}
+                  </p>
+                </button>
+              );
+            })}
+          </div>
+
+          <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-[var(--mf-border)] bg-[var(--mf-bg-subtle)] px-4 py-3">
+            <div>
+              <div className="text-xs font-semibold text-[var(--mf-text)]">
+                Optional Daily Entrance Experience
+              </div>
+              <p className="mt-0.5 text-[11px] text-[var(--mf-text-muted)]">
+                Show the cinematic Legends&apos; Lounge welcome once per day (always skippable, never forced on every login).
+              </p>
+            </div>
+            <input
+              type="checkbox"
+              checked={form.dailyEntranceEnabled ?? true}
+              onChange={(e) => void handleDailyEntranceToggle(e.target.checked)}
+              className="h-4 w-4 accent-[var(--mf-accent)]"
+            />
+          </label>
         </div>
 
         {/* AI Manager Personality Selector */}

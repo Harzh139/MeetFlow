@@ -235,6 +235,10 @@ export const UpdateSettingsSchema = z.object({
   aiPersonality: z
     .enum(["tribal_chief", "the_chase", "the_captain", "the_manager"])
     .optional(),
+  legendsCorner: z
+    .enum(["tribal_chief", "chase_master", "captain", "all_three"])
+    .optional(),
+  dailyEntranceEnabled: z.boolean().optional(),
   gamificationEnabled: z.boolean().optional(),
   notifications: z
     .object({

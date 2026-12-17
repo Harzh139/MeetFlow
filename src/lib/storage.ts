@@ -79,6 +79,8 @@ export function createDefaultSettings(): UserSettings {
     accentColor: "violet",
     arenaMode: "champions_arena",
     aiPersonality: "the_manager",
+    legendsCorner: "all_three",
+    dailyEntranceEnabled: true,
     gamificationEnabled: true,
     notifications: {
       overdueAlerts: true,
@@ -1310,6 +1312,17 @@ export async function getUserSettings(): Promise<UserSettings> {
         data.ai_personality === "the_manager"
           ? data.ai_personality
           : defaults.aiPersonality,
+      legendsCorner:
+        data.legends_corner === "tribal_chief" ||
+        data.legends_corner === "chase_master" ||
+        data.legends_corner === "captain" ||
+        data.legends_corner === "all_three"
+          ? data.legends_corner
+          : defaults.legendsCorner,
+      dailyEntranceEnabled:
+        typeof data.daily_entrance_enabled === "boolean"
+          ? data.daily_entrance_enabled
+          : defaults.dailyEntranceEnabled,
       gamificationEnabled:
         typeof data.gamification_enabled === "boolean"
           ? data.gamification_enabled
@@ -1328,6 +1341,11 @@ export async function getUserSettings(): Promise<UserSettings> {
     ...db.userSettings,
     arenaMode: db.userSettings.arenaMode ?? defaults.arenaMode,
     aiPersonality: db.userSettings.aiPersonality ?? defaults.aiPersonality,
+    legendsCorner: db.userSettings.legendsCorner ?? defaults.legendsCorner,
+    dailyEntranceEnabled:
+      typeof db.userSettings.dailyEntranceEnabled === "boolean"
+        ? db.userSettings.dailyEntranceEnabled
+        : defaults.dailyEntranceEnabled,
   };
 }
 
@@ -1362,6 +1380,16 @@ export async function updateUserSettings(
       notifications: updated.notifications,
       updated_at: updated.updatedAt,
     };
+    const legendsPayload = {
+      ...basePayload,
+      theme: updated.theme ?? "dark",
+      accent_color: updated.accentColor ?? "violet",
+      arena_mode: updated.arenaMode ?? "champions_arena",
+      ai_personality: updated.aiPersonality ?? "the_manager",
+      legends_corner: updated.legendsCorner ?? "all_three",
+      daily_entrance_enabled: updated.dailyEntranceEnabled ?? true,
+      gamification_enabled: updated.gamificationEnabled ?? true,
+    };
     const arenaPayload = {
       ...basePayload,
       theme: updated.theme ?? "dark",
@@ -1378,20 +1406,25 @@ export async function updateUserSettings(
     };
     const { error } = await supabase
       .from("user_settings")
-      .upsert(arenaPayload);
+      .upsert(legendsPayload);
     if (error) {
-      // Fallback if migration 004 or 002 has not been applied yet
-      const { error: extErr } = await supabase
+      // Fallback if migration 005, 004, or 002 has not been applied yet
+      const { error: arenaErr } = await supabase
         .from("user_settings")
-        .upsert(extendedPayload);
-      if (extErr) {
-        const { error: fallbackErr } = await supabase
+        .upsert(arenaPayload);
+      if (arenaErr) {
+        const { error: extErr } = await supabase
           .from("user_settings")
-          .upsert(basePayload);
-        if (fallbackErr) {
-          throw new Error(
-            `Supabase updateUserSettings failed: ${fallbackErr.message}`
-          );
+          .upsert(extendedPayload);
+        if (extErr) {
+          const { error: fallbackErr } = await supabase
+            .from("user_settings")
+            .upsert(basePayload);
+          if (fallbackErr) {
+            throw new Error(
+              `Supabase updateUserSettings failed: ${fallbackErr.message}`
+            );
+          }
         }
       }
     }
